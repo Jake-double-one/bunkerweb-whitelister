@@ -7,6 +7,21 @@ All notable changes to bunkerweb-whitelister. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+### Added
+- **Your own connection, kept on the list automatically** (`SELF_ADDRESS=auto`, off by
+  default). For a whitelister that runs at home: the container asks three independent
+  services over HTTPS for the public IPv4 address its requests leave from and keeps one entry
+  for it. An address counts only when at least two services answer and all answers agree.
+  The entry is marked "automatic", runs out after a day and is moved forward by every
+  successful check; when the address changes, the new one is listed and the old one removed
+  at once. Entries you made by hand are never touched, and links, import and export leave the
+  automatic entry alone. The page shows the state of the last check. This is the first
+  connection the whitelister opens to the internet; see "Your own connection" in the README
+  for what it implies. New settings: `SELF_ADDRESS`, `SELF_ADDRESS_URLS`,
+  `SELF_ADDRESS_INTERVAL`, `SELF_ADDRESS_LABEL`.
+
 ## [0.4.7] - 2026-11-25
 
 Security release after a third full audit (`docs/security-audit/run-3/`, made on 0.4.6). Nothing
@@ -253,7 +268,8 @@ First release.
 - Security audit (Cloudflare security-audit skill, standard profile) with all confirmed findings
   fixed; reports under `docs/security-audit/run-1/`.
 
-[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.4...v0.4.5

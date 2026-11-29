@@ -193,5 +193,22 @@
   "invite.wait_step3": "Gleich geschafft",
   "invite.qr_title": "Auch am Handy?",
   "invite.qr_text": "Scannen Sie den Code und drücken Sie dort den Knopf. Im Mobilfunknetz zählt das Handy als eigene Adresse.",
-  "invite.qr_label": "QR-Code mit diesem Einladungslink"
+  "invite.qr_label": "QR-Code mit diesem Einladungslink",
+  "self.label": "Hausanschluss",
+  "self.badge": "automatisch",
+  "self.badge_title": "Wird automatisch freigegeben: die Adresse des Anschlusses, an dem diese Instanz läuft",
+  "self.ok": "Hausanschluss {address}, zuletzt geprüft {date}",
+  "self.pending": "Hausanschluss: erste Prüfung läuft",
+  "self.failed": "Hausanschluss: Prüfung fehlgeschlagen ({reason})",
+  "self.failed_since": "Hausanschluss: Prüfung fehlgeschlagen ({reason}); {address} wurde zuletzt {date} bestätigt und bleibt danach noch einen Tag freigegeben",
+  "self.error.no_answer": "zu wenige Dienste haben geantwortet",
+  "self.error.disagree": "die Dienste nennen verschiedene Adressen",
+  "self.error.refused": "die Adresse erfüllt die Eintragsregeln nicht",
+  "self.error.full": "die Liste ist voll",
+  "self.error.internal": "interner Fehler",
+  "hero.listed_auto": "Das ist der Hausanschluss. Er wird automatisch freigegeben.",
+  "error.auto_entry": "Dieser Eintrag wird automatisch geführt (Hausanschluss) und lässt sich nicht von Hand ändern. Zum Beenden SELF_ADDRESS ausschalten.",
+  "history.self_add": "{network} automatisch freigegeben{label}",
+  "history.self_remove": "{network} entfernt, der Hausanschluss hat eine neue Adresse{label}",
+  "invite.house": "Diese Verbindung ist bereits freigeschaltet: Sie ist der Hausanschluss. Öffnen Sie den Link noch einmal von Ihrem eigenen Anschluss aus."
 }

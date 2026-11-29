@@ -309,6 +309,17 @@ class EntryStore:
             row = self._conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
         return self._row(row)
 
+    def extend_quietly(self, entry_id: int, expires_at: datetime) -> None:
+        """Move the end of an entry that is on the list anyway. The list does not change, so ``updated_at``
+        (which BunkerWeb's "picked up" mark compares against) stays as it is."""
+        with self._lock:
+            self._conn.execute("UPDATE entries SET expires_at = ? WHERE id = ?", (_iso(expires_at), entry_id))
+
+    def by_origin(self, created_by: str) -> list[Entry]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM entries WHERE created_by = ?", (created_by,)).fetchall()
+        return [self._row(r) for r in rows]
+
     def delete(self, entry_id: int, now: datetime | None = None) -> bool:
         """Remove an entry. An address a link had added is remembered as removed, so the link cannot
         bring it back for free: the operator's removal wins over the guest's "renew"."""

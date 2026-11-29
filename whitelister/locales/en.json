@@ -199,5 +199,22 @@
   "invite.wait_step3": "Almost there",
   "invite.qr_title": "On your phone too?",
   "invite.qr_text": "Scan the code and press the button there. On mobile data the phone counts as an address of its own.",
-  "invite.qr_label": "QR code with this invitation link"
+  "invite.qr_label": "QR code with this invitation link",
+  "self.label": "Home connection",
+  "self.badge": "automatic",
+  "self.badge_title": "Kept on the list automatically: the address of the connection this instance runs on",
+  "self.ok": "Home connection {address}, last checked {date}",
+  "self.pending": "Home connection: first check is running",
+  "self.failed": "Home connection: check failed ({reason})",
+  "self.failed_since": "Home connection: check failed ({reason}); {address} was last confirmed {date} and stays listed for a day after that",
+  "self.error.no_answer": "too few services answered",
+  "self.error.disagree": "the services named different addresses",
+  "self.error.refused": "the address does not pass the entry rules",
+  "self.error.full": "the list is full",
+  "self.error.internal": "internal error",
+  "hero.listed_auto": "This is the home connection. It is kept on the list automatically.",
+  "error.auto_entry": "This entry is kept automatically (home connection) and cannot be changed by hand. Switch SELF_ADDRESS off to end it.",
+  "history.self_add": "{network} listed automatically{label}",
+  "history.self_remove": "{network} removed, the home connection has a new address{label}",
+  "invite.house": "This connection is already unlocked: it is the home connection. Open the link again from your own connection."
 }

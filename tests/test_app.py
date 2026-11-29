@@ -1652,3 +1652,197 @@ def test_link_at_its_ceiling_is_exhausted_and_says_so(make_client, fake_bw, monk
             assert "2 addresses, the most one link can add" in page and "of 0 addresses" not in page
 
     asyncio.run(run())
+
+
+# --- own address (home connection), 0.5.0 --------------------------------------------------------
+
+SELF_URLS = "https://a.example/ip https://b.example/ip https://c.example/ip"
+
+
+def _self_app(make_client, answers, **env_over):
+    """An app whose three address services answer from ``answers`` (host -> body, int status or exception)."""
+    from whitelister.app import create_app
+    from whitelister.selfaddr import SelfAddress
+
+    _plain, store, settings = make_client(SELF_ADDRESS="auto", SELF_ADDRESS_URLS=SELF_URLS, **env_over)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = answers[request.url.host]
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return httpx.Response(answer, text="nope")
+        return httpx.Response(200, text=answer)
+
+    refreshes = []
+    auto = SelfAddress(
+        settings, store, "Home", lambda: refreshes.append(1), client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    return create_app(settings, store=store, self_address=auto), store, auto, refreshes
+
+
+def test_own_address_is_listed_extended_quietly_and_replaced_when_it_changes(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50\n", "b.example": "93.184.216.50", "c.example": "93.184.216.50\n"}
+    _app, store, auto, refreshes = _self_app(make_client, answers)
+
+    async def run():
+        t0 = datetime.now(UTC).replace(microsecond=0)
+        assert await auto.check(t0) is True
+        e = store.find("93.184.216.50")
+        assert e.created_by == "self" and e.label == "Home" and e.expires_at == t0 + timedelta(days=1) and refreshes == [1]
+        stamp = e.updated_at
+        assert await auto.check(t0 + timedelta(minutes=5)) is False  # same address: only the end moves
+        e = store.find("93.184.216.50")
+        assert e.expires_at == t0 + timedelta(days=1, minutes=5) and e.updated_at == stamp and refreshes == [1]
+        assert [ev["action"] for ev in store.events_recent(5)] == ["self_add"]
+        for host in answers:
+            answers[host] = "93.184.216.77"
+        assert await auto.check(t0 + timedelta(minutes=10)) is True  # new address: old one goes at once
+        assert store.find("93.184.216.50") is None and store.find("93.184.216.77").created_by == "self"
+        assert refreshes == [1, 1] and auto.status.address == "93.184.216.77" and auto.status.error is None
+
+    asyncio.run(run())
+
+
+def test_own_address_needs_agreeing_answers_and_keeps_the_last_state_otherwise(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": httpx.ConnectError("down")}
+    _app, store, auto, refreshes = _self_app(make_client, answers)
+
+    async def run():
+        t0 = datetime.now(UTC)
+        assert await auto.check(t0) is True  # two of three agree, the third is down
+        before = store.find("93.184.216.50").expires_at
+        cases = [
+            ({"a.example": "93.184.216.50", "b.example": "151.101.1.1", "c.example": "93.184.216.50"}, "disagree"),  # one liar is enough
+            ({"a.example": "93.184.216.50", "b.example": 500, "c.example": httpx.ReadTimeout("slow")}, "no_answer"),
+            ({"a.example": "10.0.0.5", "b.example": "100.64.1.1", "c.example": "192.168.1.1"}, "no_answer"),  # not public
+            (
+                {"a.example": "2001:db8::1", "b.example": "<html>93.184.216.50</html>", "c.example": "93.184.216.50 93.184.216.51"},
+                "no_answer",
+            ),
+            ({"a.example": "93.184.216.9" + " " * 100, "b.example": "9" * 5000, "c.example": ""}, "no_answer"),  # oversized, garbage
+        ]
+        for step, (new, code) in enumerate(cases, start=1):
+            answers.update(new)
+            assert await auto.check(t0 + timedelta(minutes=step)) is False
+            assert auto.status.error == code, new
+            assert [e.network for e in store.list()] == ["93.184.216.50"] and store.find("93.184.216.50").expires_at == before
+        assert refreshes == [1] and auto.status.address == "93.184.216.50"
+
+    asyncio.run(run())
+
+
+def test_own_address_runs_out_without_checks_and_comes_back(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": "93.184.216.50"}
+    _app, store, auto, refreshes = _self_app(make_client, answers)
+
+    async def run():
+        t0 = datetime.now(UTC) - timedelta(days=3)
+        await auto.check(t0)
+        now = datetime.now(UTC)
+        assert store.active_networks(now) == []  # no successful check for a day: off the list by itself
+        assert await auto.check(now) is True and store.active_networks(now) == ["93.184.216.50"] and refreshes == [1, 1]
+
+    asyncio.run(run())
+
+
+def test_own_address_leaves_an_operator_entry_alone(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.9", "b.example": "93.184.216.9", "c.example": "93.184.216.9"}
+    app, store, auto, refreshes = _self_app(make_client, answers)
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            await c.post(
+                "/entries",
+                data={"network": "93.184.216.9", "label": "Mine", "duration": "forever", "_csrf": _csrf((await c.get("/")).text)},
+            )
+        assert await auto.check() is False
+        mine = store.find("93.184.216.9")
+        assert mine.label == "Mine" and mine.expires_at is None and mine.created_by != "self" and refreshes == []
+        for host in answers:
+            answers[host] = "93.184.216.77"
+        await auto.check()
+        assert store.find("93.184.216.9") is not None  # the operator's entry is not the automation's to remove
+        assert store.find("93.184.216.77").created_by == "self"
+
+    asyncio.run(run())
+
+
+def test_automatic_entry_cannot_be_changed_by_hand_link_or_import(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.9", "b.example": "93.184.216.9", "c.example": "93.184.216.9"}
+    app, store, auto, _refreshes = _self_app(make_client, answers)
+
+    async def run():
+        await auto.check()
+        auto_entry = store.find("93.184.216.9")
+        async with _guest(app, "93.184.216.9") as c:  # the operator sits on the home connection (93.184.216.9)
+            await login(c)
+            page = (await c.get("/")).text
+            assert "kept on the list automatically" in page and "quick-extend" not in page.split("<main")[-1].split("entry-row")[0]
+            assert 'class="chip auto-badge"' in page and f'action="/entries/{auto_entry.id}/delete"' not in page
+            assert "Home connection 93.184.216.9, last checked" in page
+            assert (await c.get("/whoami")).json()["note"].startswith("This is the home connection")
+            for path, data in ((f"/entries/{auto_entry.id}/delete", {}), (f"/entries/{auto_entry.id}/extend", {"duration": "forever"})):
+                await c.post(path, data={**data, "_csrf": _csrf((await c.get("/")).text)})
+                assert "kept automatically" in (await c.get("/")).text
+            assert store.find("93.184.216.9").expires_at == auto_entry.expires_at
+            export = (await c.get("/export")).json()
+            assert export["entries"] == []
+            body = json.dumps({"entries": [{"network": "93.184.216.9", "label": "Sneaky", "expires_at": None}]})
+            await c.post("/import", data={"_csrf": _csrf((await c.get("/")).text)}, files={"file": ("w.json", body, "application/json")})
+            assert store.find("93.184.216.9").created_by == "self" and store.find("93.184.216.9").label == "Home"
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text), max_addresses="1")
+        token = url.rsplit("/", 1)[1]
+        async with _guest(app, "93.184.216.9") as g:  # a guest in the house
+            r = await g.get(f"/i/{token}")
+            assert "it is the home connection" in r.text and QR_ASIDE not in r.text and "<button" not in r.text
+            r = await g.post(f"/i/{token}", headers=HDR)
+            assert r.status_code == 200 and "it is the home connection" in r.text
+        assert store.find("93.184.216.9").expires_at == auto_entry.expires_at
+        async with _guest(app, "93.184.216.9") as c:
+            await login(c)
+            assert "0 of 1 addresses used" in (await c.get("/")).text  # nothing spent
+
+    asyncio.run(run())
+
+
+def test_a_link_takes_over_a_lapsed_automatic_entry(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": "93.184.216.50"}
+    app, store, auto, _refreshes = _self_app(make_client, answers)
+
+    async def run():
+        await auto.check(datetime.now(UTC) - timedelta(days=2))  # lapsed: the house had this address two days ago
+        for host in answers:
+            answers[host] = httpx.ConnectError("down")
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text))
+        async with _guest(app, "93.184.216.50") as g:
+            assert (await g.post("/i/" + url.rsplit("/", 1)[1], headers=HDR)).status_code == 200
+        e = store.find("93.184.216.50")
+        assert e.created_by == "invite:Tax advisor" and e.expires_at - datetime.now(UTC) > timedelta(days=13)
+
+    asyncio.run(run())
+
+
+def test_own_address_is_off_by_default_and_its_settings_are_checked(make_client, fake_bw):
+    from whitelister.config import ConfigError
+
+    app, _store, settings = make_client()
+    assert settings.self_address is False and len(settings.self_address_urls) == 3
+    assert app.state.self_address.enabled is False
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            assert "self-status" not in (await c.get("/")).text.split("</style>")[-1]
+
+    asyncio.run(run())
+    for bad in (
+        {"SELF_ADDRESS": "maybe"},
+        {"SELF_ADDRESS_URLS": "http://a.example https://b.example"},
+        {"SELF_ADDRESS_URLS": "https://only.example"},
+    ):
+        with pytest.raises(ConfigError):
+            make_client(**bad)

@@ -17,7 +17,7 @@
       {% if listed and api_enabled %}<span class="micro confirm" data-ok="{{ 'yes' if listed_confirmed else 'no' }}">{% if listed_confirmed %}{{ t('hero.confirmed', at=list_fetched_at | dt) }}{% else %}{{ t('hero.unconfirmed') }}{% endif %}</span>{% endif %}
     </p>
     <div class="row hero-actions">
-      {% if listed and listed.expires_at is not none %}
+      {% if listed and listed.expires_at is not none and not listed_auto %}
       <form method="post" action="/entries/{{ listed.id }}/extend" class="quick-extend">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
         <input type="hidden" name="duration" value="{{ quick_extend_days }}">
@@ -93,6 +93,14 @@
         <p class="eyebrow">{{ t.plural('list.eyebrow', entries | length) }}</p>
         <span class="micro">{% if api_enabled and list_fetched_at %}{{ t('list.fetched', date=list_fetched_at | dt) }}{% elif api_enabled %}{{ t('list.not_fetched') }}{% else %}{{ t('list.as_of', date=now | dt) }}{% endif %}</span>
       </div>
+      {% if self_status %}
+      <p class="micro self-status" data-ok="{{ 'no' if self_status.error or not self_status.last_ok else 'yes' }}">
+        {% if self_status.error and self_status.last_ok %}{{ t('self.failed_since', reason=t('self.error.' ~ self_status.error), address=self_status.address, date=self_status.last_ok | dt) }}
+        {% elif self_status.error %}{{ t('self.failed', reason=t('self.error.' ~ self_status.error)) }}
+        {% elif self_status.last_ok %}{{ t('self.ok', address=self_status.address, date=self_status.last_ok | dt) }}
+        {% else %}{{ t('self.pending') }}{% endif %}
+      </p>
+      {% endif %}
       {% if entries | length >= 3 %}
       <div class="list-tools" data-list-tools hidden>
         <input type="search" class="mono" data-list-search placeholder="{{ t('list.search') }}" aria-label="{{ t('list.search') }}" autocomplete="off">
@@ -138,6 +146,9 @@
             {% endif %}
           </div>
           <div class="entry-actions">
+            {% if row.auto %}
+            <span class="chip auto-badge" title="{{ t('self.badge_title') }}">{{ t('self.badge') }}</span>
+            {% else %}
             <details class="extend" id="extend-{{ e.id }}">
               <summary><span class="chip">{{ t('list.extend') }}</span></summary>
             </details>
@@ -145,8 +156,10 @@
               <input type="hidden" name="_csrf" value="{{ csrf }}">
               <button type="submit" class="chip">{{ t('list.remove') }}</button>
             </form>
+            {% endif %}
           </div>
         </div>
+        {% if not row.auto %}
         <form method="post" action="/entries/{{ e.id }}/extend" class="extend-panel" data-duration-group data-for="extend-{{ e.id }}">
           <input type="hidden" name="_csrf" value="{{ csrf }}">
           <span class="eyebrow">{{ t('extend.eyebrow') }}</span>
@@ -173,6 +186,7 @@
             <span class="note" data-hint="date" hidden>{{ t('add.hint_date') }}</span>
           </div>
         </form>
+        {% endif %}
       </div>
       {% endfor %}
       <p class="empty" data-list-empty hidden>{{ t('list.no_match') }}</p>

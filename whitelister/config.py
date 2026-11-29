@@ -138,6 +138,12 @@ class Settings:
     bw_api_verify_tls: bool
     whitelist_url: str | None
     sync_debounce_seconds: int
+
+    # Own address (the connection this instance runs on)
+    self_address: bool
+    self_address_urls: tuple[str, ...]
+    self_address_interval: int
+    self_address_label: str | None
     sync_timeout_seconds: int
 
     # Misc
@@ -152,6 +158,10 @@ class Settings:
     @property
     def api_enabled(self) -> bool:
         return bool(self.bw_api_url)
+
+
+# Three independent operators; an address is only taken when all answering services name the same one.
+SELF_ADDRESS_URLS = "https://api.ipify.org https://icanhazip.com https://checkip.amazonaws.com"
 
 
 def load_settings(env_data_dir: str | None = None) -> Settings:
@@ -215,6 +225,19 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
     if list_token in PLACEHOLDER_SECRETS:
         raise ConfigError("LIST_TOKEN still holds the placeholder from .env.example; choose your own.")
 
+    self_raw = (_read("SELF_ADDRESS", "off") or "off").lower()
+    if self_raw in {"auto", "on", "yes", "true", "1"}:
+        self_address = True
+    elif self_raw in {"off", "no", "false", "0"}:
+        self_address = False
+    else:
+        raise ConfigError(f"SELF_ADDRESS: expected off or auto, got {self_raw!r}")
+    self_urls = tuple(u for u in (_read("SELF_ADDRESS_URLS") or SELF_ADDRESS_URLS).replace(",", " ").split() if u)
+    if any(not u.startswith("https://") for u in self_urls):
+        raise ConfigError("SELF_ADDRESS_URLS: every address must start with https://")
+    if not 2 <= len(self_urls) <= 5:
+        raise ConfigError("SELF_ADDRESS_URLS: name two to five services (an address counts only when they agree)")
+
     return Settings(
         password=password,
         password_hash=password_hash,
@@ -245,6 +268,10 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
         whitelist_url=whitelist_url,
         sync_debounce_seconds=_int("SYNC_DEBOUNCE_SECONDS", 3, minimum=0, maximum=300),
         sync_timeout_seconds=_int("SYNC_TIMEOUT_SECONDS", 10, minimum=1, maximum=120),
+        self_address=self_address,
+        self_address_urls=self_urls,
+        self_address_interval=_int("SELF_ADDRESS_INTERVAL", 300, minimum=60, maximum=3600),
+        self_address_label=_read("SELF_ADDRESS_LABEL"),
         data_dir=data_dir,
         language=language,
         default_skin=skin,

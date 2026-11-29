@@ -142,7 +142,7 @@ options and the BunkerWeb labels that publish the page.
 ### Make a password hash
 
 ```bash
-docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.4.7 python -m whitelister.hashpw
+docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.0 python -m whitelister.hashpw
 ```
 
 ## Configuration
@@ -168,6 +168,10 @@ All variables may be given as `NAME_FILE` (path to a secret) instead.
 | `MIN_PREFIX_V4` / `MIN_PREFIX_V6` | `16` / `48` | Widest allowed network |
 | `ALLOW_PRIVATE` | `yes` | Allow RFC 1918 / ULA entries |
 | `PUBLIC_URL` | from the request | Origin used in invitation links, e.g. `https://whitelist.example.org` |
+| `SELF_ADDRESS` | `off` | `auto` keeps the public IPv4 address of the connection the container runs on listed, see [Your own connection](#your-own-connection) |
+| `SELF_ADDRESS_URLS` | three services | Two to five `https://` services that answer with the caller's address as plain text |
+| `SELF_ADDRESS_INTERVAL` | `300` | Seconds between checks (60 to 3600) |
+| `SELF_ADDRESS_LABEL` | `Home connection` | Label of the automatic entry |
 | `INVITE_QR` | `yes` | Show the invitation link as a QR code beside the invitation, to open it on a second device |
 | `INVITE_WAIT_SECONDS` | `30` | Countdown shown after a link is redeemed, while BunkerWeb picks the list up; `0` = none |
 | `BW_API_URL` | | e.g. `http://bw-api:8888`; unset = no API, list only |
@@ -261,6 +265,39 @@ authentication there. If BunkerWeb only admits whitelisted clients to the whitel
 host, let everyone reach that path on that service, for example `WHITELIST_URI=^/i/` (or
 `GREYLIST_URI=^/i/` when the host is protected with a greylist). Set `PUBLIC_URL` to the
 address people reach the whitelister at, so generated links carry the right origin.
+
+## Your own connection
+
+When the whitelister runs at home behind the same internet connection as your own devices, it
+can keep that connection's address on the list by itself, so nobody at home has to unlock
+their address after the provider hands out a new one. Switch it on with `SELF_ADDRESS=auto`.
+
+- **Where the address comes from.** Every `SELF_ADDRESS_INTERVAL` seconds the container asks
+  the services in `SELF_ADDRESS_URLS` over HTTPS which address its request came from (by
+  default `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, three different
+  operators). The address is taken only when at least two answer and every answer is the same
+  single public IPv4 address. One wrong or compromised service therefore cannot put a foreign
+  address on your list; private and carrier-NAT addresses are refused. IPv6 is not covered.
+- **One managed entry.** The address gets an entry marked "automatic", without extend and
+  remove buttons. It runs out after one day and every successful check moves that end
+  forward without bothering BunkerWeb. If the checks fail for a day, the entry lapses by
+  itself; the page shows a warning from the first failed check on.
+- **When the address changes** the new one is listed and the old automatic entry is removed
+  at once, because that address now belongs to somebody else. Until the next check plus
+  BunkerWeb's pickup (about five minutes with the defaults) you are locked out from home,
+  so keep the whitelister's own login reachable without the whitelist.
+- **Your entries stay yours.** The automation only touches the entry it made. If you listed
+  the same address by hand, your entry stays as it is and is never removed by an address
+  change. Invitation links, import and export leave the automatic entry alone; a guest who
+  opens a link from inside the house is told that the connection is unlocked already and
+  spends no slot.
+- **What it implies.** Every device behind your router is unlocked, guest Wi-Fi included.
+  With a shared IPv4 address (DS-Lite, carrier NAT that hands out public-looking addresses)
+  you would unlock other customers too; the app cannot detect that. The feature helps only
+  when requests from home reach BunkerWeb with the public address; if your DNS answers with
+  the LAN address at home, BunkerWeb sees private addresses and those need their own entry.
+- The container needs outbound internet access and DNS for this. It is the only connection
+  the whitelister opens to the internet, and it is off by default.
 
 ## Install as an app
 

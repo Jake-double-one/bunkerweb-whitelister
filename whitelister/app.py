@@ -55,6 +55,7 @@ from .security import (
     resolve_client_ip,
     throttle_key,
 )
+from .selfaddr import SELF_ORIGIN, SelfAddress
 
 log = logging.getLogger("whitelister")
 audit = logging.getLogger("whitelister.audit")
@@ -112,12 +113,22 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def create_app(settings: Settings, store: EntryStore | None = None, client: BunkerWebClient | None = None) -> FastAPI:
+def create_app(
+    settings: Settings,
+    store: EntryStore | None = None,
+    client: BunkerWebClient | None = None,
+    self_address: SelfAddress | None = None,
+) -> FastAPI:
     t = Translator(settings.language)
     tz = _timezone()
     store = store or EntryStore(settings.data_dir / "whitelist.sqlite3")
     client = client or BunkerWebClient(settings)
     syncer = Syncer(client, store, settings)
+    try:
+        self_label = normalize_label(settings.self_address_label) or t("self.label")
+    except ValidationError:
+        self_label = t("self.label")
+    self_address = self_address or SelfAddress(settings, store, self_label, syncer.request_refresh)
     codec = SessionCodec(settings.session_secret, settings.session_hours * 3600)
     flash_codec = URLSafeTimedSerializer(settings.session_secret, salt="whitelister.flash")
     checker = PasswordChecker(settings.password, settings.password_hash)
@@ -169,9 +180,13 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
             )
         syncer.request_refresh()
         await syncer.start()
+        if self_address.enabled:
+            log.info("own address: checked every %d s with %s", settings.self_address_interval, ", ".join(settings.self_address_urls))
+        await self_address.start()
         try:
             yield
         finally:
+            await self_address.stop()
             await syncer.stop()
             await client.aclose()
             store.close()
@@ -185,6 +200,7 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
     app.state.store = store
     app.state.client = client
     app.state.syncer = syncer
+    app.state.self_address = self_address
     app.state.throttle = throttle
 
     env = Environment(
@@ -328,10 +344,14 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
         back. ``exhausted``: the address is new to the link and the budget is spent (an entry the operator
         made is no reason to skip the budget). ``known``: the link added the address and it is still on
         the list. ``ready``: pressing the button adds it (or lengthens an entry that ends sooner).
+        ``house``: the address is this instance's own connection, kept on the list automatically; a link
+        does nothing for it and spends nothing.
         """
         seen = store.invite_address_state(invite.id, net)
         existing = store.find(net)
         active = existing is not None and (existing.expires_at is None or existing.expires_at > now)
+        if active and existing.created_by == SELF_ORIGIN:
+            return "house", existing
         if seen == "removed":
             return "removed", existing
         if seen is None and invite.remaining == 0:
@@ -402,6 +422,7 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
             rows.append(
                 {
                     "entry": e,
+                    "auto": e.created_by == SELF_ORIGIN,
                     "forever": e.expires_at is None,
                     "expired": e.is_expired(now),
                     "confirmed": client.enabled and fetched is not None and fetched >= e.updated_at,
@@ -419,6 +440,8 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
             return t("hero.no_ip")
         if listed is None:
             return t("hero.not_listed")
+        if listed.created_by == SELF_ORIGIN:
+            return t("hero.listed_auto")
         if listed.expires_at is None:
             return t("hero.listed_forever")
         return t("hero.listed", until=_fmt(listed.expires_at, tz, t("date.format")))
@@ -569,6 +592,8 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
             "nonce": request.state.csp_nonce,
             "client_ip": ip,
             "listed": listed,
+            "listed_auto": bool(listed and listed.created_by == SELF_ORIGIN),
+            "self_status": self_address.status if self_address.enabled else None,
             "listed_confirmed": bool(listed and client.enabled and fetched is not None and fetched >= listed.updated_at),
             "quick_extend_days": QUICK_EXTEND_DAYS if QUICK_EXTEND_DAYS in settings.duration_presets else settings.duration_presets[0],
             "prefill": prefill_from_query(request, ip),
@@ -655,6 +680,8 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
         entry = store.get(entry_id)
         if entry is None:
             return redirect_with_flash("/", "alert", t("error.not_found"))
+        if entry.created_by == SELF_ORIGIN:
+            return redirect_with_flash("/", "alert", t("error.auto_entry"))
         now = datetime.now(UTC)
         try:
             parse_network(entry.network, settings)  # the stored row must still satisfy the current policy
@@ -694,6 +721,8 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
         if isinstance(session, Response):
             return session
         entry = store.get(entry_id)
+        if entry is not None and entry.created_by == SELF_ORIGIN and self_address.enabled:
+            return redirect_with_flash("/", "alert", t("error.auto_entry"))
         if entry is None or not store.delete(entry_id):
             return redirect_with_flash("/", "alert", t("error.not_found"))
         audit_event(request, "entry.delete", network=entry.network)
@@ -820,12 +849,19 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
         state, existing = invite_status(invite, net, now)
         if state in ("removed", "exhausted"):
             return invite_view(request, invite, now, state, status_code=409)
+        if state == "house":
+            return invite_view(request, invite, now, state)
         expires = now + timedelta(days=invite.access_days)
         # A link only ever adds: an entry the operator made (another label, a longer or permanent period)
         # is left as it is, and a renewal that would gain less than an hour changes nothing at all.
         changed = False
         try:
-            if existing is None:
+            if existing is not None and existing.created_by == SELF_ORIGIN:
+                # a lapsed automatic entry (the connection has another address by now): the link takes it over,
+                # otherwise the next automatic check would cut the guest's period back to a day
+                entry = store.upsert(net, invite.name, expires, now, created_by=f"invite:{invite.name}")
+                changed = True
+            elif existing is None:
                 if not store.has_room_for_invite():
                     log.warning("invite %s: the list is nearly full, links add no new addresses", invite.name)
                     return invite_view(request, invite, now, "failed", status_code=503)
@@ -887,6 +923,7 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
             "entries": [
                 {"network": e.network, "label": e.label, "expires_at": _iso(e.expires_at), "created_at": _iso(e.created_at)}
                 for e in store.list()
+                if e.created_by != SELF_ORIGIN  # the automatic entry belongs to this connection, not to a backup
             ],
         }
         audit_event(request, "export", count=len(payload["entries"]))
@@ -929,6 +966,10 @@ def create_app(settings: Settings, store: EntryStore | None = None, client: Bunk
                 )
             if expires is not None and expires <= now:
                 skipped += 1  # already over: nothing to restore
+                continue
+            current = store.find(text)
+            if current is not None and current.created_by == SELF_ORIGIN:
+                skipped += 1  # the automatic entry is not an import's to change
                 continue
             planned.append((text, label, expires))
         try:

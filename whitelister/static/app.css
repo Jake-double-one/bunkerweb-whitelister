@@ -261,3 +261,9 @@ details.invites .note { margin: 10px 0 12px; }
 @keyframes wait-show { to { opacity: 1; } }
 @keyframes wait-fade { to { opacity: 0; height: 0; margin: 0; overflow: hidden; } }
 @media (prefers-reduced-motion: reduce) { .wait-fill { animation-duration: 0s; width: 0; } }
+
+/* --- own address (home connection), kept automatically */
+.self-status { margin: 0; }
+.self-status[data-ok="no"] { color: var(--ink); }
+.self-status[data-ok="no"]::before { content: "! "; font-weight: 700; }
+.auto-badge { cursor: default; border-style: dashed; color: var(--muted); }
