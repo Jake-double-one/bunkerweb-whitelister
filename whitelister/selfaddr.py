@@ -37,6 +37,9 @@ SELF_ORIGIN = "self"  # entries.created_by of the managed entry
 SELF_TTL = timedelta(days=1)  # the managed entry runs out this long after the last successful check
 MAX_ANSWER_BYTES = 64  # an IPv4 address and a newline; anything longer is not an answer
 MIN_ANSWERS = 2
+# identity: the size cap must see the bytes as sent, not a small compressed body that inflates
+ASK_HEADERS = {"Accept": "text/plain", "Accept-Encoding": "identity"}
+ASK_DEADLINE = 10.0  # seconds one service gets in total, however slowly it drips
 
 
 class AddressLookupError(Exception):
@@ -82,9 +85,10 @@ class SelfAddress:
         self.status = SelfStatus()
         self.enabled = settings.self_address
         self._client = client or httpx.AsyncClient(
-            headers={"User-Agent": "bunkerweb-whitelister", "Accept": "text/plain"},
+            headers={"User-Agent": "bunkerweb-whitelister"},
             timeout=5.0,
             follow_redirects=False,
+            trust_env=False,  # never through a proxy from the environment: its address is not this connection's
         )
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
@@ -92,21 +96,27 @@ class SelfAddress:
     async def _ask(self, url: str) -> str | None:
         """One service's answer; None for anything that is not exactly one public IPv4 address."""
         try:
-            async with self._client.stream("GET", url) as resp:
-                if resp.status_code != 200:
+            async with self._client.stream("GET", url, headers=ASK_HEADERS) as resp:
+                if resp.status_code != 200 or resp.headers.get("content-encoding", "identity").lower() != "identity":
                     return None
                 body = b""
-                async for chunk in resp.aiter_bytes():
+                async for chunk in resp.aiter_bytes():  # no content encoding (checked above): these are the bytes as sent
                     body += chunk
                     if len(body) > MAX_ANSWER_BYTES:
                         return None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL):
             return None
         return parse_answer(body)
 
+    async def _ask_in_time(self, url: str) -> str | None:
+        try:
+            return await asyncio.wait_for(self._ask(url), ASK_DEADLINE)
+        except TimeoutError:
+            return None
+
     async def lookup(self) -> str:
         """The address every answering service agrees on. Raises AddressLookupError otherwise."""
-        answers = await asyncio.gather(*(self._ask(url) for url in self.settings.self_address_urls))
+        answers = await asyncio.gather(*(self._ask_in_time(url) for url in self.settings.self_address_urls))
         got = [a for a in answers if a is not None]
         if len(got) < MIN_ANSWERS:
             raise AddressLookupError("no_answer", f"{len(got)} of {len(answers)} services answered")
@@ -117,10 +127,10 @@ class SelfAddress:
     async def check(self, now: datetime | None = None) -> bool:
         """Look the address up and bring the managed entry in line. True when the list changed."""
         async with self._lock:
-            now = now or datetime.now(UTC)
-            self.status.last_attempt = now
+            self.status.last_attempt = now or datetime.now(UTC)
             try:
                 address = await self.lookup()
+                now = now or datetime.now(UTC)  # after the lookup: the entry's state is judged as of now, not as of a while ago
                 network = network_text(parse_network(address, self.settings))
             except AddressLookupError as exc:
                 self.status.error = exc.code
@@ -144,8 +154,18 @@ class SelfAddress:
     def _apply(self, network: str, now: datetime) -> bool:
         changed = False
         expires = now + SELF_TTL
+        # First the entries for an address this connection no longer has: they belong to somebody else now,
+        # and removing them first also frees their rows on a full list.
+        for old in self.store.by_origin(SELF_ORIGIN):
+            if old.network != network:
+                self.store.delete(old.id, now, mark_removed=False)  # not an operator's removal: links keep no mark
+                if not old.is_expired(now):
+                    changed = True
+                self.store.event_add("self_remove", old.network, old.label, "", now)
+                log.info("own address: %s removed (the address changed)", old.network)
         current = self.store.find(network)
-        if current is None:
+        if current is None or (current.created_by != SELF_ORIGIN and current.is_expired(now)):
+            # nothing there, or a lapsed entry of somebody else that is off the list anyway: ours now
             self.store.upsert(network, self.label, expires, now, created_by=SELF_ORIGIN)
             self.store.event_add("self_add", network, self.label, "", now)
             log.info("own address: %s listed", network)
@@ -158,16 +178,18 @@ class SelfAddress:
                 changed = True
             else:
                 self.store.extend_quietly(current.id, expires)
-        # else: the operator listed this address by hand; that entry is theirs and stays as it is
-        for old in self.store.by_origin(SELF_ORIGIN):
-            if old.network != network:
-                # the connection has a new address; the old one now belongs to somebody else
-                self.store.delete(old.id, now)
-                if not old.is_expired(now):
-                    changed = True
-                self.store.event_add("self_remove", old.network, old.label, "", now)
-                log.info("own address: %s removed (the address changed)", old.network)
+        # else: an active entry the operator (or a link) made for this address; it is theirs and stays as it is
         return changed
+
+    def retire(self, now: datetime | None = None) -> int:
+        """The automation is switched off: its entries go, so nothing stays listed that nobody keeps an eye on."""
+        now = now or datetime.now(UTC)
+        gone = self.store.by_origin(SELF_ORIGIN)
+        for old in gone:
+            self.store.delete(old.id, now, mark_removed=False)
+            self.store.event_add("self_remove", old.network, old.label, "", now)
+            log.info("own address: %s removed (SELF_ADDRESS is off)", old.network)
+        return len(gone)
 
     async def _run(self) -> None:
         while True:

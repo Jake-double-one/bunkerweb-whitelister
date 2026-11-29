@@ -129,6 +129,8 @@ def create_app(
     except ValidationError:
         self_label = t("self.label")
     self_address = self_address or SelfAddress(settings, store, self_label, syncer.request_refresh)
+    if not self_address.enabled:
+        self_address.retire()  # switched off: an automatic entry from an earlier run does not linger
     codec = SessionCodec(settings.session_secret, settings.session_hours * 3600)
     flash_codec = URLSafeTimedSerializer(settings.session_secret, salt="whitelister.flash")
     checker = PasswordChecker(settings.password, settings.password_hash)
@@ -721,7 +723,7 @@ def create_app(
         if isinstance(session, Response):
             return session
         entry = store.get(entry_id)
-        if entry is not None and entry.created_by == SELF_ORIGIN and self_address.enabled:
+        if entry is not None and entry.created_by == SELF_ORIGIN:
             return redirect_with_flash("/", "alert", t("error.auto_entry"))
         if entry is None or not store.delete(entry_id):
             return redirect_with_flash("/", "alert", t("error.not_found"))
@@ -968,7 +970,7 @@ def create_app(
                 skipped += 1  # already over: nothing to restore
                 continue
             current = store.find(text)
-            if current is not None and current.created_by == SELF_ORIGIN:
+            if current is not None and current.created_by == SELF_ORIGIN and not current.is_expired(now):
                 skipped += 1  # the automatic entry is not an import's to change
                 continue
             planned.append((text, label, expires))

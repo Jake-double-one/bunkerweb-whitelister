@@ -320,7 +320,7 @@ class EntryStore:
             rows = self._conn.execute("SELECT * FROM entries WHERE created_by = ?", (created_by,)).fetchall()
         return [self._row(r) for r in rows]
 
-    def delete(self, entry_id: int, now: datetime | None = None) -> bool:
+    def delete(self, entry_id: int, now: datetime | None = None, mark_removed: bool = True) -> bool:
         """Remove an entry. An address a link had added is remembered as removed, so the link cannot
         bring it back for free: the operator's removal wins over the guest's "renew"."""
         with self._lock:
@@ -328,10 +328,11 @@ class EntryStore:
             if row is None:
                 return False
             self._conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
-            self._conn.execute(
-                "UPDATE invite_addresses SET removed_at = ? WHERE network = ? AND removed_at IS NULL",
-                (_iso(now or datetime.now(UTC)), row["network"]),
-            )
+            if mark_removed:
+                self._conn.execute(
+                    "UPDATE invite_addresses SET removed_at = ? WHERE network = ? AND removed_at IS NULL",
+                    (_iso(now or datetime.now(UTC)), row["network"]),
+                )
             return True
 
     def expired_between(self, since: datetime, until: datetime) -> list[Entry]:

@@ -278,6 +278,9 @@ their address after the provider hands out a new one. Switch it on with `SELF_AD
   operators). The address is taken only when at least two answer and every answer is the same
   single public IPv4 address. One wrong or compromised service therefore cannot put a foreign
   address on your list; private and carrier-NAT addresses are refused. IPv6 is not covered.
+  The services must sit on different hosts. Each gets ten seconds and may answer with at most
+  64 bytes, uncompressed and without a redirect; proxy settings from the environment are
+  ignored on purpose, because a proxy's address is not your connection's.
 - **One managed entry.** The address gets an entry marked "automatic", without extend and
   remove buttons. It runs out after one day and every successful check moves that end
   forward without bothering BunkerWeb. If the checks fail for a day, the entry lapses by
@@ -288,7 +291,8 @@ their address after the provider hands out a new one. Switch it on with `SELF_AD
   so keep the whitelister's own login reachable without the whitelist.
 - **Your entries stay yours.** The automation only touches the entry it made. If you listed
   the same address by hand, your entry stays as it is and is never removed by an address
-  change. Invitation links, import and export leave the automatic entry alone; a guest who
+  change; adding the address by hand is also how you take the automatic entry over. Switching
+  `SELF_ADDRESS` off removes the automatic entry at the next start. Invitation links, import and export leave the automatic entry alone; a guest who
   opens a link from inside the house is told that the connection is unlocked already and
   spends no slot.
 - **What it implies.** Every device behind your router is unlocked, guest Wi-Fi included.

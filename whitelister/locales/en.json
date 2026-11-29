@@ -213,7 +213,7 @@
   "self.error.full": "the list is full",
   "self.error.internal": "internal error",
   "hero.listed_auto": "This is the home connection. It is kept on the list automatically.",
-  "error.auto_entry": "This entry is kept automatically (home connection) and cannot be changed by hand. Switch SELF_ADDRESS off to end it.",
+  "error.auto_entry": "This entry is kept automatically (home connection) and cannot be extended or removed. Add the address yourself to make the entry yours, or switch SELF_ADDRESS off to end it.",
   "history.self_add": "{network} listed automatically{label}",
   "history.self_remove": "{network} removed, the home connection has a new address{label}",
   "invite.house": "This connection is already unlocked: it is the home connection. Open the link again from your own connection."

@@ -12,6 +12,7 @@ import secrets
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -233,10 +234,19 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
     else:
         raise ConfigError(f"SELF_ADDRESS: expected off or auto, got {self_raw!r}")
     self_urls = tuple(u for u in (_read("SELF_ADDRESS_URLS") or SELF_ADDRESS_URLS).replace(",", " ").split() if u)
-    if any(not u.startswith("https://") for u in self_urls):
-        raise ConfigError("SELF_ADDRESS_URLS: every address must start with https://")
-    if not 2 <= len(self_urls) <= 5:
-        raise ConfigError("SELF_ADDRESS_URLS: name two to five services (an address counts only when they agree)")
+    self_hosts = set()
+    for url in self_urls:
+        try:
+            parts = urlsplit(url)
+            host, _port = parts.hostname, parts.port
+        except ValueError as exc:
+            raise ConfigError(f"SELF_ADDRESS_URLS: {url!r} is not a valid address") from exc
+        if parts.scheme != "https" or not host or parts.username or parts.password:
+            raise ConfigError(f"SELF_ADDRESS_URLS: {url!r} must be a plain https:// address")
+        self_hosts.add(host.lower().rstrip("."))
+    if not 2 <= len(self_urls) <= 5 or len(self_hosts) != len(self_urls):
+        # two addresses on one host would be one operator answering twice
+        raise ConfigError("SELF_ADDRESS_URLS: name two to five services on different hosts (an address counts only when they agree)")
 
     return Settings(
         password=password,

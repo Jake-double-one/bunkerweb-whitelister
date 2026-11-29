@@ -207,7 +207,7 @@
   "self.error.full": "die Liste ist voll",
   "self.error.internal": "interner Fehler",
   "hero.listed_auto": "Das ist der Hausanschluss. Er wird automatisch freigegeben.",
-  "error.auto_entry": "Dieser Eintrag wird automatisch geführt (Hausanschluss) und lässt sich nicht von Hand ändern. Zum Beenden SELF_ADDRESS ausschalten.",
+  "error.auto_entry": "Dieser Eintrag wird automatisch geführt (Hausanschluss) und lässt sich nicht verlängern oder entfernen. Trage die Adresse selbst ein, um den Eintrag zu übernehmen, oder schalte SELF_ADDRESS aus.",
   "history.self_add": "{network} automatisch freigegeben{label}",
   "history.self_remove": "{network} entfernt, der Hausanschluss hat eine neue Adresse{label}",
   "invite.house": "Diese Verbindung ist bereits freigeschaltet: Sie ist der Hausanschluss. Öffnen Sie den Link noch einmal von Ihrem eigenen Anschluss aus."

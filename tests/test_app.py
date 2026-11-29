@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -1846,3 +1847,134 @@ def test_own_address_is_off_by_default_and_its_settings_are_checked(make_client,
     ):
         with pytest.raises(ConfigError):
             make_client(**bad)
+
+
+def test_own_address_services_must_be_distinct_valid_https_hosts(make_client, fake_bw):
+    from whitelister.config import ConfigError
+
+    for bad in (
+        "https://a.example/1 https://a.example/2",  # one operator answering twice
+        "https://a.example https://A.example.",
+        "https://[::1 https://b.example",
+        "https:// https://b.example",
+        "https://user:pw@a.example https://b.example",
+        "ftp://a.example https://b.example",
+    ):
+        with pytest.raises(ConfigError):
+            make_client(SELF_ADDRESS_URLS=bad)
+
+
+def test_own_address_ignores_compressed_redirected_and_slow_answers(make_client, fake_bw, monkeypatch):
+    import gzip
+
+    import whitelister.selfaddr as selfaddr
+
+    monkeypatch.setattr(selfaddr, "ASK_DEADLINE", 0.2)
+    _app, store, auto, _refreshes = _self_app(make_client, {})
+
+    async def slow(_request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, text="93.184.216.50")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        if request.url.host == "a.example":
+            return httpx.Response(200, content=gzip.compress(b"93.184.216.50"), headers={"Content-Encoding": "gzip"})
+        if request.url.host == "b.example":
+            return httpx.Response(302, headers={"Location": "https://c.example/ip"}, text="93.184.216.50")
+        return httpx.Response(200, text="93.184.216.50")
+
+    async def run():
+        auto._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        assert await auto.check() is False and auto.status.error == "no_answer" and store.list() == []  # only c counts
+        auto._ask = lambda url: slow(url)  # every service drips
+        started = time.monotonic()
+        assert await auto.check() is False and auto.status.error == "no_answer"
+        assert time.monotonic() - started < 2
+
+    asyncio.run(run())
+
+
+def test_own_address_change_on_a_full_list_and_over_a_lapsed_foreign_entry(make_client, fake_bw, monkeypatch):
+    import whitelister.entries as entries_mod
+
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": "93.184.216.50"}
+    app, store, auto, _refreshes = _self_app(make_client, answers)
+
+    async def run():
+        now = datetime.now(UTC)
+        await auto.check(now)
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text))
+        token = url.rsplit("/", 1)[1]
+        store.upsert("192.0.2.1", "op", None, now, created_by="op")
+        monkeypatch.setattr(entries_mod, "_MAX_ENTRIES", 2)  # full
+        store.invite_touch_address(1, "93.184.216.50", now)  # a link once saw the old address
+        for host in answers:
+            answers[host] = "93.184.216.77"
+        assert await auto.check(now) is True  # the old row goes first, so the new address fits
+        assert sorted(e.network for e in store.list()) == ["192.0.2.1", "93.184.216.77"]
+        assert store.invite_address_state(1, "93.184.216.50") == "known"  # no removal mark: the operator removed nothing
+        monkeypatch.setattr(entries_mod, "_MAX_ENTRIES", 5000)
+        # the next address has a lapsed entry of a link: it is off the list, so the automation takes the row
+        store.upsert("93.184.216.99", "Guest", now - timedelta(hours=1), now - timedelta(days=2), created_by="invite:Guest")
+        for host in answers:
+            answers[host] = "93.184.216.99"
+        assert await auto.check(now) is True and auto.status.error is None
+        e = store.find("93.184.216.99")
+        assert e.created_by == "self" and not e.is_expired(now) and store.active_networks(now) == ["192.0.2.1", "93.184.216.99"]
+        assert token  # the link itself stays open
+
+    asyncio.run(run())
+
+
+def test_operator_can_take_the_automatic_entry_over_and_switching_off_removes_it(env, fake_bw, tmp_path):
+    from whitelister.app import create_app
+    from whitelister.config import load_settings
+    from whitelister.entries import EntryStore
+    from whitelister.selfaddr import SelfAddress
+
+    def build(mode):
+        env(SELF_ADDRESS=mode, SELF_ADDRESS_URLS=SELF_URLS)
+        settings = load_settings()
+        store = EntryStore(tmp_path / "w.sqlite3")
+        mock = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="93.184.216.9")))
+        auto = SelfAddress(settings, store, "Home", lambda: None, client=mock)
+        return create_app(settings, store=store, self_address=auto), store, auto
+
+    async def run():
+        app, store, auto = build("auto")
+        await auto.check()
+        store.upsert("93.184.216.10", "Home", datetime.now(UTC) + timedelta(days=1), datetime.now(UTC), created_by="self")
+        async with _guest(app, "93.184.216.9") as c:  # adding the address by hand makes the entry the operator's
+            await login(c)
+            csrf = _csrf((await c.get("/")).text)
+            await c.post("/entries", data={"network": "93.184.216.9", "label": "Mine", "duration": "forever", "_csrf": csrf})
+        mine = store.find("93.184.216.9")
+        assert mine.created_by != "self" and mine.expires_at is None and mine.label == "Mine"
+        await auto.check()
+        assert store.find("93.184.216.9").expires_at is None  # and the automation respects that
+        store.close()
+        app, store, auto = build("off")  # switched off: what the automation still holds goes at start
+        assert store.find("93.184.216.10") is None and store.find("93.184.216.9").label == "Mine"
+        assert [ev["action"] for ev in store.events_recent(1)] == ["self_remove"]
+
+    asyncio.run(run())
+
+
+def test_own_address_loop_starts_checks_and_stops(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": "93.184.216.50"}
+    _app, store, auto, refreshes = _self_app(make_client, answers)
+
+    async def run():
+        await auto.start()
+        for _ in range(50):
+            if refreshes:
+                break
+            await asyncio.sleep(0.02)
+        assert refreshes == [1] and store.find("93.184.216.50") is not None
+        await auto.stop()
+        assert auto._task.done()
+
+    asyncio.run(run())
