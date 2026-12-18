@@ -7,6 +7,19 @@ All notable changes to bunkerweb-whitelister. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-18
+
+Maintenance release: no change in behaviour. None of the previous pins had a known
+vulnerability; this keeps everything on the newest releases and rebuilds the image on the
+current base image with its operating-system patches.
+
+### Changed
+- Dependencies re-pinned to the newest releases: FastAPI 0.168.3, Uvicorn 0.58.0, httpx 0.29.0,
+  python-multipart 0.0.36, pydantic 2.14.4 (pydantic-core 2.50.5), certifi 2026.11.20,
+  idna 3.22, annotated-doc 0.0.7, opentelemetry-api 1.46.2. `pip-audit` reports no known
+  vulnerabilities.
+- CI actions moved to the current commits of their release lines.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added
@@ -268,7 +281,8 @@ First release.
 - Security audit (Cloudflare security-audit skill, standard profile) with all confirmed findings
   fixed; reports under `docs/security-audit/run-1/`.
 
-[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.5...v0.4.6

@@ -142,7 +142,7 @@ options and the BunkerWeb labels that publish the page.
 ### Make a password hash
 
 ```bash
-docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.0 python -m whitelister.hashpw
+docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.1 python -m whitelister.hashpw
 ```
 
 ## Configuration
