@@ -7,6 +7,8 @@
 
 services:
   whitelister:
+    # An exact version stays as released. For an image that is rebuilt every week with the current
+    # operating-system patches use the moving tag of the release line instead (0.5) or latest.
     image: ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.2
     container_name: whitelister
     restart: unless-stopped

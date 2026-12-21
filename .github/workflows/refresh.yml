@@ -1,0 +1,93 @@
+name: Refresh image
+
+# Once a week the newest release is built again on the current base image, so the published image
+# gets the operating-system patches without anybody making a release. The code is the released
+# code, unchanged. Only the moving tags are replaced (latest and X.Y); X.Y.Z stays as released.
+on:
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      minor: ${{ steps.release.outputs.minor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Newest release
+        id: release
+        run: |
+          tag="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+          test -n "$tag"
+          git checkout --detach "$tag"
+          version="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          pull: true
+          no-cache: true
+          tags: bunkerweb-whitelister:refresh
+      - name: Smoke test
+        run: |
+          docker run -d --name wl --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp -e WHITELISTER_PASSWORD=ci-password-123456 -e COOKIE_SECURE=no -e TRUSTED_PROXIES=none \
+            -p 8080:8080 bunkerweb-whitelister:refresh
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/healthz | grep -q '"ok"'
+          docker exec wl sh -c 'id -u' | grep -q '^10001$'
+          docker rm -f wl
+      # Nothing is published when a fixable HIGH/CRITICAL finding is left: the run turns red instead.
+      - name: Scan image (gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bunkerweb-whitelister:refresh
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  # Only this job holds a token that may write packages.
+  publish:
+    runs-on: ubuntu-latest
+    needs: check
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: true
+          pull: true
+          no-cache: true
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ needs.check.outputs.minor }}
+          provenance: true
+          sbom: true

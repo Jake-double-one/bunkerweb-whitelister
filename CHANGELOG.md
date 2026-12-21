@@ -31,6 +31,11 @@ setup; these changes make that hold by construction rather than by circumstance.
 - **A malformed `WHITELISTER_PASSWORD_HASH` is refused at start** instead of silently never
   matching; `.env.example` recommends the hash.
 
+### Changed
+- The newest release is built again every Monday on the current base image and published as
+  `latest` and as its release line (`0.5`), so pulling one of those tags brings the
+  operating-system patches without a new release. Exact version tags stay as released.
+
 ## [0.5.1] - 2026-12-18
 
 Maintenance release: no change in behaviour. None of the previous pins had a known

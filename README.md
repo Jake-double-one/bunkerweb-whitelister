@@ -139,6 +139,19 @@ renews it when the API answers 401, so a non-admin ACL user is enough:
 `docker-compose.example.yml` shows the whole arrangement including the hardening
 options and the BunkerWeb labels that publish the page.
 
+### Which image tag
+
+| Tag | What you get |
+|---|---|
+| `0.5.2` (exact version) | That release as it was built. Never changes, so it also never gets newer operating-system patches. |
+| `0.5` (release line) | The newest `0.5.x` release, built again every Monday on the current base image. Pulling it now and then keeps the system packages patched without waiting for a release. |
+| `latest` | Like the release line tag, but follows the newest release across lines. |
+| `main` | The development state after every change. Not meant for production. |
+
+The weekly rebuild takes the released code unchanged, runs the smoke test and the image scan,
+and publishes only when no fixable HIGH or CRITICAL finding is left; otherwise the run fails
+and the tags stay as they were.
+
 ### Make a password hash
 
 ```bash
