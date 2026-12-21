@@ -33,6 +33,18 @@ def hash_password(password: str, iterations: int = PBKDF2_ITERATIONS) -> str:
     )
 
 
+def valid_password_hash(encoded: str) -> bool:
+    """Whether ``encoded`` is a hash this app can check (so a typo is reported at start, not as a login that never works)."""
+    try:
+        algorithm, iterations_raw, salt_b64, digest_b64 = encoded.split("$", 3)
+        iterations = int(iterations_raw)
+        salt = base64.b64decode(salt_b64, validate=True)
+        digest = base64.b64decode(digest_b64, validate=True)
+    except (ValueError, TypeError):
+        return False
+    return algorithm == "pbkdf2_sha256" and 1_000 <= iterations <= 10_000_000 and len(salt) >= 8 and len(digest) == 32
+
+
 def verify_password(password: str, encoded: str) -> bool:
     try:
         algorithm, iterations_raw, salt_b64, digest_b64 = encoded.split("$", 3)
@@ -202,8 +214,14 @@ class LoginThrottle:
         for key, (_, until, last) in list(self._state.items()):
             if until <= now and now - last > self.DECAY:
                 del self._state[key]
-        if len(self._state) >= self.MAX_TRACKED:
-            self._state.clear()
+        excess = len(self._state) - self.MAX_TRACKED * 9 // 10
+        if excess > 0:
+            # Still full of recent keys: make room, but never by forgetting everything, which would lift every
+            # active lock at once. Keys that are not locked go first (oldest failure first), then the locks
+            # that end soonest.
+            order = sorted(self._state.items(), key=lambda kv: (kv[1][1] > now, kv[1][1] if kv[1][1] > now else kv[1][2]))
+            for key, _ in order[:excess]:
+                del self._state[key]
 
 
 # ---------------------------------------------------------------- client IP

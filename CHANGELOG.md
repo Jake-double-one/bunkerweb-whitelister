@@ -7,6 +7,30 @@ All notable changes to bunkerweb-whitelister. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-21
+
+Hardening after an outside review of 0.5.1. None of its points was exploitable in the shipped
+setup; these changes make that hold by construction rather than by circumstance.
+
+### Security
+- **Redeeming a link is one atomic step.** Budget check, reserve check, entry and the link's
+  address record happen under one lock and one database transaction. So far this was safe only
+  because the app runs as a single process with no pause between check and write; it now also
+  holds with several workers on one database, and a failure leaves nothing half-written.
+- **Import is all or nothing**, and removing an entry stores its removal mark in the same
+  transaction.
+- **The rate limiter no longer forgets everything when it is full.** With 10,000 tracked
+  addresses it dropped every lock at once; it now makes room by dropping addresses that are not
+  locked first and never lifts an active lock that way.
+- **Odd `Host` headers are refused** (400) before anything is built from them; a start-up
+  warning says so when `PUBLIC_URL` is unset and links take their address from the request.
+- **Same-origin check also compares the scheme:** with `COOKIE_SECURE=yes` an `Origin` of
+  `http://` is another origin than the `https://` page.
+- **Refused `/ips.txt` requests are written to the audit log** (reason and peer, at most one
+  line every ten seconds), and a start-up warning names a missing `LIST_TOKEN`.
+- **A malformed `WHITELISTER_PASSWORD_HASH` is refused at start** instead of silently never
+  matching; `.env.example` recommends the hash.
+
 ## [0.5.1] - 2026-12-18
 
 Maintenance release: no change in behaviour. None of the previous pins had a known
@@ -281,7 +305,8 @@ First release.
 - Security audit (Cloudflare security-audit skill, standard profile) with all confirmed findings
   fixed; reports under `docs/security-audit/run-1/`.
 
-[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.6...v0.4.7

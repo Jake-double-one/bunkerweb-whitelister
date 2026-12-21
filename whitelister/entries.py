@@ -7,6 +7,8 @@ import re
 import sqlite3
 import threading
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -141,7 +143,8 @@ def _dt(value: str | None) -> datetime | None:
 
 class EntryStore:
     def __init__(self, path: Path | str) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # re-entrant: atomic() holds it around several store calls
+        self._depth = 0
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         if str(path) != ":memory:":
@@ -241,6 +244,26 @@ class EntryStore:
         )
         self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('removed_backfill', '1')")
 
+    @contextmanager
+    def atomic(self) -> Iterator[None]:
+        """Several store calls as one step: nothing else reads or writes in between (the lock, and a write
+        lock on the database for any other process), and either all of it is stored or none of it."""
+        with self._lock:
+            outermost = self._depth == 0
+            if outermost:
+                self._conn.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                self._depth -= 1
+                if outermost:
+                    self._conn.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if outermost:
+                self._conn.execute("COMMIT")
+
     def close(self) -> None:
         self._conn.close()
 
@@ -323,7 +346,7 @@ class EntryStore:
     def delete(self, entry_id: int, now: datetime | None = None, mark_removed: bool = True) -> bool:
         """Remove an entry. An address a link had added is remembered as removed, so the link cannot
         bring it back for free: the operator's removal wins over the guest's "renew"."""
-        with self._lock:
+        with self.atomic():
             row = self._conn.execute("SELECT network FROM entries WHERE id = ?", (entry_id,)).fetchone()
             if row is None:
                 return False

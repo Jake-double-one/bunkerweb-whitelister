@@ -8,13 +8,14 @@ import hmac
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import segno
@@ -75,6 +76,8 @@ CREDENTIAL_KEY = "credential"  # meta: keyed fingerprint of the configured passw
 KNOWN_BROWSER_SECONDS = 365 * 24 * 3600
 QR_MAX_TEXT = 512  # an invitation link is under 200 characters; anything longer gets no code
 LIST_FETCHED_KEY = "list_fetched_at"
+HOST_RE = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?")
+LIST_DENIED_LOG_SECONDS = 10  # refused list requests are logged at most this often (anyone can cause them)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -89,6 +92,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             return PlainTextResponse("request too large", status_code=413)
         if request.method in ("POST", "PUT", "PATCH") and "chunked" in request.headers.get("transfer-encoding", "").lower():
             return PlainTextResponse("length required", status_code=411)
+        host = request.headers.get("host")
+        if host is not None and not HOST_RE.fullmatch(host):
+            # the Host value ends up in links (when PUBLIC_URL is unset): only a plain name or address may
+            return PlainTextResponse("bad host", status_code=400)
         nonce = secrets.token_urlsafe(16)
         request.state.csp_nonce = nonce  # the page's one inline <style> (entry rails) carries it
         response = await call_next(request)
@@ -138,6 +145,7 @@ def create_app(
     # unknown tokens cost like wrong passwords per address, but there is no shared budget: a 192-bit token
     # cannot be guessed, and a shared lock would only let a handful of strangers lock every guest out
     invite_throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_seconds, global_budget=None)
+    list_denied = {"at": float("-inf"), "suppressed": 0}
     hash_slots = asyncio.Semaphore(2)  # password checks run in a thread, at most two at a time
     cookie_name = "__Host-wl_session" if settings.cookie_secure else "wl_session"
     flash_cookie = "__Host-wl_flash" if settings.cookie_secure else "wl_flash"
@@ -173,6 +181,10 @@ def create_app(
             log.warning("TRUSTED_PROXIES is empty: forwarding headers are ignored, the TCP peer counts as the client")
         if not settings.cookie_secure:
             log.warning("COOKIE_SECURE=no: only use this on plain-HTTP test setups")
+        if not settings.public_url:
+            log.warning("PUBLIC_URL is not set: invitation links and QR codes take their address from the request's Host header")
+        if not settings.list_token:
+            log.warning("LIST_TOKEN is not set: every host in LIST_ALLOWED_NETWORKS can read the list at /ips.txt")
         log.info("bunkerweb-whitelister %s listening, language=%s, api=%s", __version__, t.language, "on" if client.enabled else "off")
         for bad in policy_violations(store.list(), settings):
             log.warning(
@@ -277,9 +289,14 @@ def create_app(
         origin = request.headers.get("origin")
         host = request.headers.get("host")
         if origin and host:
-            origin_host = origin.split("://", 1)[-1].split("/", 1)[0]
-            if origin_host.lower() != host.lower():
+            try:
+                parts = urlsplit(origin)
+            except ValueError:
                 return False
+            if parts.netloc.lower() != host.lower():
+                return False
+            if settings.cookie_secure and parts.scheme != "https":
+                return False  # the plain-http twin of this host is another origin
         return True
 
     def require_post(request: Request, csrf: str | None) -> Session | Response:
@@ -505,6 +522,16 @@ def create_app(
         headers = dict(request.headers)
         token_ok = settings.list_token is None or _const_eq(request.query_params.get("token", ""), settings.list_token)
         if peer is None or has_forwarding_headers(headers) or not in_networks(peer, settings.list_allowed_networks) or not token_ok:
+            if peer is None or not in_networks(peer, settings.list_allowed_networks):
+                reason = "network"
+            elif has_forwarding_headers(headers):
+                reason = "forwarded"
+            else:
+                reason = "token"
+            list_denied["suppressed"] += 1
+            if time.monotonic() - list_denied["at"] >= LIST_DENIED_LOG_SECONDS:
+                audit_event(request, "list.denied", reason=reason, peer=str(peer) if peer else None, count=list_denied["suppressed"])
+                list_denied.update(at=time.monotonic(), suppressed=0)
             return PlainTextResponse("forbidden\n", status_code=403)
         now = datetime.now(UTC)
         text = render_list(store.active_networks(now))
@@ -836,6 +863,45 @@ def create_app(
         state, existing = invite_status(invite, net, now)
         return invite_view(request, invite, now, state, until=existing.expires_at if existing else None)
 
+    def redeem_step(invite: Invite, net: str, now: datetime) -> tuple[str, int] | tuple[Entry, bool, bool]:
+        """The part of a redemption that reads and writes the store, as one atomic step (no ``await`` in here).
+        Returns ``(state, status)`` when nothing is to be done, else ``(entry, changed, is_new)``."""
+        try:
+            with store.atomic():
+                invite = store.invite_get(invite.id) or invite  # the budget as it is now, inside the step
+                state, existing = invite_status(invite, net, now)
+                if state in ("removed", "exhausted"):
+                    return state, 409
+                if state == "house":
+                    return state, 200
+                expires = now + timedelta(days=invite.access_days)
+                # A link only ever adds: an entry the operator made (another label, a longer or permanent period)
+                # is left as it is, and a renewal that would gain less than an hour changes nothing at all.
+                changed = False
+                if existing is not None and existing.created_by == SELF_ORIGIN:
+                    # a lapsed automatic entry (the connection has another address by now): the link takes it
+                    # over, otherwise the next automatic check would cut the guest's period back to a day
+                    entry = store.upsert(net, invite.name, expires, now, created_by=f"invite:{invite.name}")
+                    changed = True
+                elif existing is None:
+                    if not store.has_room_for_invite():
+                        log.warning("invite %s: the list is nearly full, links add no new addresses", invite.name)
+                        return "failed", 503
+                    entry = store.upsert(net, invite.name, expires, now, created_by=f"invite:{invite.name}")
+                    changed = True
+                elif existing.expires_at is not None and existing.expires_at + INVITE_RENEWAL_GAIN <= expires:
+                    updated = store.set_expiry(existing.id, expires, now)
+                    if updated is None:  # removed by the operator a moment ago
+                        return "failed", 503
+                    entry, changed = updated, True
+                else:
+                    entry = existing
+                is_new = store.invite_touch_address(invite.id, net, now)
+                return entry, changed, is_new
+        except ValidationError as exc:
+            log.warning("invite %s: address %s could not be added: %s", invite.name, net, exc.key)
+            return "failed", 503
+
     @app.post("/i/{token}", response_class=HTMLResponse, include_in_schema=False)
     async def invite_redeem(request: Request, token: str) -> Response:
         if not same_origin(request):
@@ -848,38 +914,13 @@ def create_app(
         net = redeemer_network(ip)
         if net is None:
             return invite_view(request, invite, now, "no_address", status_code=400)
-        state, existing = invite_status(invite, net, now)
-        if state in ("removed", "exhausted"):
-            return invite_view(request, invite, now, state, status_code=409)
-        if state == "house":
-            return invite_view(request, invite, now, state)
-        expires = now + timedelta(days=invite.access_days)
-        # A link only ever adds: an entry the operator made (another label, a longer or permanent period)
-        # is left as it is, and a renewal that would gain less than an hour changes nothing at all.
-        changed = False
-        try:
-            if existing is not None and existing.created_by == SELF_ORIGIN:
-                # a lapsed automatic entry (the connection has another address by now): the link takes it over,
-                # otherwise the next automatic check would cut the guest's period back to a day
-                entry = store.upsert(net, invite.name, expires, now, created_by=f"invite:{invite.name}")
-                changed = True
-            elif existing is None:
-                if not store.has_room_for_invite():
-                    log.warning("invite %s: the list is nearly full, links add no new addresses", invite.name)
-                    return invite_view(request, invite, now, "failed", status_code=503)
-                entry = store.upsert(net, invite.name, expires, now, created_by=f"invite:{invite.name}")
-                changed = True
-            elif existing.expires_at is not None and existing.expires_at + INVITE_RENEWAL_GAIN <= expires:
-                updated = store.set_expiry(existing.id, expires, now)
-                if updated is None:  # removed by the operator a moment ago
-                    return invite_view(request, invite, now, "failed", status_code=503)
-                entry, changed = updated, True
-            else:
-                entry = existing
-        except ValidationError as exc:
-            log.warning("invite %s: address %s could not be added: %s", invite.name, net, exc.key)
-            return invite_view(request, invite, now, "failed", status_code=503)
-        is_new = store.invite_touch_address(invite.id, net, now)
+        # Check and write are one step: no other request (or process) gets in between, so two redemptions
+        # cannot both pass the budget or the reserve, and a failure leaves nothing half-written.
+        outcome = redeem_step(invite, net, now)
+        if isinstance(outcome, tuple) and len(outcome) == 2:
+            state, status_code = outcome
+            return invite_view(request, store.invite_get(invite.id) or invite, now, state, status_code=status_code)
+        entry, changed, is_new = outcome
         audit_event(
             request,
             "invite.redeem",
@@ -975,10 +1016,11 @@ def create_app(
                 continue
             planned.append((text, label, expires))
         try:
-            for text, label, expires in planned:
-                store.upsert(text, label, expires, now, created_by=ip or "")
-                store.invite_forget_removal(text)
-                store.event_add("import", text, label, ip or "", now)
+            with store.atomic():  # all of the file or none of it
+                for text, label, expires in planned:
+                    store.upsert(text, label, expires, now, created_by=ip or "")
+                    store.invite_forget_removal(text)
+                    store.event_add("import", text, label, ip or "", now)
         except ValidationError as exc:
             return redirect_with_flash("/", "alert", t(exc.key, **exc.params))
         audit_event(request, "import", count=len(planned), skipped=skipped)

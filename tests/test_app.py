@@ -1978,3 +1978,128 @@ def test_own_address_loop_starts_checks_and_stops(make_client, fake_bw):
         assert auto._task.done()
 
     asyncio.run(run())
+
+
+# --- hardening after an outside review (0.5.2) ---------------------------------------------------
+
+
+def test_redemption_is_one_atomic_step_and_parallel_requests_cannot_pass_the_budget(make_client, fake_bw):
+    app, store, _settings = make_client()
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text), max_addresses="1")
+        token = url.rsplit("/", 1)[1]
+
+        async def one(i):
+            async with _guest(app, f"198.51.100.{i}") as g:
+                return (await g.post(f"/i/{token}", headers=HDR)).status_code
+
+        codes = await asyncio.gather(*(one(i) for i in range(1, 41)))
+        assert sorted(codes) == [200] + [409] * 39 and store.count() == 1
+
+    asyncio.run(run())
+
+
+def test_store_steps_are_atomic_and_roll_back(tmp_path):
+    from whitelister.entries import EntryStore
+
+    store = EntryStore(tmp_path / "a.sqlite3")
+    now = datetime.now(UTC)
+    with pytest.raises(RuntimeError), store.atomic():
+        store.upsert("192.0.2.1", "a", None, now, created_by="op")
+        with store.atomic():  # nested: still one step
+            store.upsert("192.0.2.2", "b", None, now, created_by="op")
+        raise RuntimeError("boom")
+    assert store.count() == 0
+    with store.atomic():
+        store.upsert("192.0.2.3", "c", None, now, created_by="op")
+    assert store.count() == 1
+
+
+def test_import_is_all_or_nothing(make_client, fake_bw, monkeypatch):
+    import whitelister.entries as entries_mod
+
+    monkeypatch.setattr(entries_mod, "_MAX_ENTRIES", 2)
+    app, store, _settings = make_client()
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            body = json.dumps({"entries": [{"network": f"192.0.2.{n}", "label": "x", "expires_at": None} for n in (1, 2, 3)]})
+            await c.post("/import", data={"_csrf": _csrf((await c.get("/")).text)}, files={"file": ("w.json", body, "application/json")})
+        assert store.count() == 0 and store.events_recent(5) == []  # the third row did not fit: none is kept
+
+    asyncio.run(run())
+
+
+def test_throttle_makes_room_without_lifting_active_locks():
+    from whitelister.security import LoginThrottle
+
+    throttle = LoginThrottle(3, 30, global_budget=None)
+    now = 1000.0
+    for _ in range(3):
+        throttle.record_failure("victim", now)
+    assert throttle.retry_after("victim", now) > 0
+    for i in range(LoginThrottle.MAX_TRACKED + 500):  # a flood of other keys with one failure each
+        throttle.record_failure(f"k{i}", now + 1)
+    assert throttle.retry_after("victim", now + 2) > 0  # still locked
+    assert len(throttle._state) <= LoginThrottle.MAX_TRACKED
+
+
+def test_odd_host_headers_are_refused_and_origin_scheme_counts(make_client, fake_bw):
+    app, _store, _settings = make_client(COOKIE_SECURE="yes")
+
+    async def run():
+        transport = httpx.ASGITransport(app=app, client=("10.0.0.5", 40000))
+        for host, code in (
+            ("wl.example", 200),
+            ("wl.example:8443", 200),
+            ("[2001:db8::1]:8080", 200),
+            ("127.0.0.1:8080", 200),
+            ('wl.example"><x', 400),
+            ("a b", 400),
+            ("evil.example/path", 400),
+            ("x" * 300, 400),
+            ("-bad.example", 400),
+        ):
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://t", headers={"Host": host, "X-Forwarded-For": "203.0.113.9"}
+            ) as c:
+                assert (await c.get("/login")).status_code == code, host
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://t", headers={"Host": "wl.example", "X-Forwarded-For": "203.0.113.9"}
+        ) as c:
+            r = await c.post("/login", data={"password": PASSWORD}, headers={"Origin": "http://wl.example"})
+            assert r.status_code == 403  # the plain-http twin is not the same origin
+            r = await c.post("/login", data={"password": PASSWORD}, headers={"Origin": "https://wl.example"})
+            assert r.status_code == 303
+
+    asyncio.run(run())
+
+
+def test_refused_list_requests_are_audited_but_not_once_per_request(make_client, fake_bw, caplog):
+    app, _store, _settings = make_client(LIST_TOKEN="list-token-0123456789")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 1)), base_url="http://t") as c:
+            with caplog.at_level("INFO"):
+                for _ in range(5):
+                    assert (await c.get("/ips.txt")).status_code == 403
+        denied = [r.getMessage() for r in caplog.records if "list.denied" in r.getMessage()]
+        assert len(denied) == 1 and '"reason": "network"' in denied[0] and "list-token" not in denied[0]
+
+    asyncio.run(run())
+
+
+def test_a_malformed_password_hash_is_reported_at_start(make_client, fake_bw):
+    from whitelister.config import ConfigError
+    from whitelister.security import hash_password
+
+    good = hash_password("a-long-enough-password")
+    _app, _store, settings = make_client(WHITELISTER_PASSWORD=None, WHITELISTER_PASSWORD_HASH=good)
+    assert settings.password_hash == good
+    for bad in ("pbkdf2_sha256$600000$...", good.replace("pbkdf2_sha256", "md5"), good[:-6], "plain-password-by-mistake"):
+        with pytest.raises(ConfigError):
+            make_client(WHITELISTER_PASSWORD=None, WHITELISTER_PASSWORD_HASH=bad)

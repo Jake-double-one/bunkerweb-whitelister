@@ -174,6 +174,11 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
         raise ConfigError("Set WHITELISTER_PASSWORD or WHITELISTER_PASSWORD_HASH (or the _FILE variants).")
     if password and password_hash:
         raise ConfigError("Set either WHITELISTER_PASSWORD or WHITELISTER_PASSWORD_HASH, not both.")
+    if password_hash:
+        from .security import valid_password_hash
+
+        if not valid_password_hash(password_hash):
+            raise ConfigError("WHITELISTER_PASSWORD_HASH is not a hash made by `python -m whitelister.hashpw` (pbkdf2_sha256$...).")
     if password and len(password) < 12:
         raise ConfigError("WHITELISTER_PASSWORD must be at least 12 characters long.")
     if password and password in PLACEHOLDER_SECRETS:
