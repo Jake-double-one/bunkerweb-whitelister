@@ -38,6 +38,8 @@ setup; these changes make that hold by construction rather than by circumstance.
 
 ## [0.5.1] - 2026-12-18
 
+Not published as a release of its own; it is part of 0.5.2.
+
 Maintenance release: no change in behaviour. None of the previous pins had a known
 vulnerability; this keeps everything on the newest releases and rebuilds the image on the
 current base image with its operating-system patches.
@@ -65,6 +67,8 @@ current base image with its operating-system patches.
   `SELF_ADDRESS_INTERVAL`, `SELF_ADDRESS_LABEL`.
 
 ## [0.4.7] - 2026-11-25
+
+Not published as a release of its own; it is part of 0.5.0.
 
 Security release after a third full audit (`docs/security-audit/run-3/`, made on 0.4.6). Nothing
 critical: six confirmed records, five low and one informational, all fixed here with tests.
@@ -311,10 +315,10 @@ First release.
   fixed; reports under `docs/security-audit/run-1/`.
 
 [Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.2...HEAD
-[0.5.2]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.1...v0.5.2
-[0.5.1]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...v0.5.1
-[0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.7...v0.5.0
-[0.4.7]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.6...v0.4.7
+[0.5.2]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/8a3303f...v0.5.2
+[0.5.1]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...8a3303f
+[0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/0e5f76b...v0.5.0
+[0.4.7]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.6...0e5f76b
 [0.4.6]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.4.3...v0.4.4
