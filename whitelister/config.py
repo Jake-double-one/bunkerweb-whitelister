@@ -279,9 +279,7 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
         self_hosts.add(host.lower().rstrip("."))
     if not 2 <= len(self_urls) <= 5 or len(self_hosts) != len(self_urls):
         # two addresses on one host would be one operator answering twice
-        raise ConfigError(
-            "SELF_ADDRESS_URLS: name two to five services on different hosts (an address counts when two of them name it)"
-        )
+        raise ConfigError("SELF_ADDRESS_URLS: name two to five services on different hosts (an address counts when two of them name it)")
 
     return Settings(
         password=password,
