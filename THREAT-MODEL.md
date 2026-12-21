@@ -66,6 +66,9 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
   Reason: documented behaviour. Source: README "Invitations".
 - N4 Without `LIST_TOKEN`, every host in `LIST_ALLOWED_NETWORKS` can read the list. Reason:
   operator's configuration, warned about at start. Source: README "Security model", start-up log.
+- N6 The base image is followed by its tag, not pinned by digest. Reason: accepted risk, so that
+  the weekly rebuild brings operating-system patches without a manual step. Source: owner decision
+  of 2026-12-21, README "Which image tag".
 - N5 Anything only P6 can cause through environment variables, secret files or the data volume.
   Reason: trusted principal. Source: README "Configuration".
 
@@ -163,12 +166,12 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - sinks: process start, key file
 
 ### S9 Build and release
-- paths: `Dockerfile`, `.dockerignore`, `.github/**`, `requirements.in`, `requirements.txt`, `pyproject.toml`, `scripts/*`
+- paths: `Dockerfile`, `.dockerignore`, `.github/**`, `requirements.in`, `requirements.txt`, `requirements-dev.in`, `requirements-dev.txt`, `pyproject.toml`, `scripts/*`
 - reached by: P7
 - input: pull requests, action code, package and base-image contents
 - invariants:
-  - I27 Python packages install only with matching hashes. Enforced: `Dockerfile` (`--require-hashes`), `requirements.txt`.
-  - I28 Only the publish jobs hold a token that may write packages, and they run only on `main`, on version tags and on the weekly schedule, never for pull requests. Enforced: `.github/workflows/ci.yml` `publish`, `.github/workflows/refresh.yml` `publish`.
+  - I27 Python packages install only with matching hashes, in the image and in the CI test job. Enforced: `Dockerfile` (`--require-hashes`), `requirements.txt`, `requirements-dev.txt`, `.github/workflows/ci.yml` `test`.
+  - I28 Only the publish jobs hold a token that may write packages; they run only on `main`, on version tags and on the weekly schedule, never for pull requests, run no third-party action and push the image that the gate job built, tested and scanned. Enforced: `.github/workflows/ci.yml` `publish`, `.github/workflows/refresh.yml` `publish`.
   - I29 Actions are pinned by commit. Enforced: `.github/workflows/ci.yml`, `.github/workflows/refresh.yml`.
 - sinks: the published image and its tags
 

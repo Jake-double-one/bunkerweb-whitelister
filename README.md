@@ -14,7 +14,7 @@ included, more languages are one JSON file away.
 ```
 browser ──HTTPS──▶ BunkerWeb ──▶ whitelister:8080   (login, the page, the forms)
                                   │
-bw-scheduler ◀── GET /ips.txt ────┘   WHITELIST_IP_URLS=http://whitelister:8080/ips.txt
+bw-scheduler ◀── GET /ips.txt ────┘   WHITELIST_IP_URLS=http://whitelister-web:8080/ips.txt
       ▲
       └── bw-api ◀── DELETE /cache/global/whitelist/whitelist-download/<sha1(url)>.list
 ```
@@ -109,15 +109,19 @@ BunkerWeb side (global settings):
 
 ```
 USE_WHITELIST=yes
-WHITELIST_IP_URLS=http://whitelister:8080/ips.txt?token=<LIST_TOKEN>
+WHITELIST_IP_URLS=http://whitelister-web:8080/ips.txt?token=<LIST_TOKEN>
 ```
 
 The URL must be byte-identical to `WHITELIST_URL` in the whitelister's `.env` (including the
 `?token=` part when `LIST_TOKEN` is set), because the whitelister names BunkerWeb's cache file
 from it.
 
-API side: an API user for the whitelister (`API_ACL_BOOTSTRAP_FILE`) or the admin
-credentials, and `API_WHITELIST_IPS` covering the whitelister's network. The whitelister
+`whitelister-web` is an alias the compose example gives the container on the `bw-services` network
+only. BunkerWeb and the scheduler share two networks with the whitelister; through the alias their
+requests always arrive from the network that `TRUSTED_PROXIES` and `LIST_ALLOWED_NETWORKS` name.
+
+API side: an API user of its own for the whitelister (`API_ACL_BOOTSTRAP_FILE`, as in the compose
+example) rather than the admin credentials, and `API_WHITELIST_IPS` covering the whitelister's network. The whitelister
 exchanges `BW_API_USERNAME` / `BW_API_PASSWORD` for a Biscuit token at `POST /auth` and
 renews it when the API answers 401, so a non-admin ACL user is enough:
 
@@ -150,7 +154,12 @@ options and the BunkerWeb labels that publish the page.
 
 The weekly rebuild takes the released code unchanged, runs the smoke test and the image scan,
 and publishes only when no fixable HIGH or CRITICAL finding is left; otherwise the run fails
-and the tags stay as they were.
+and the tags stay as they were. What is published is the very image that was tested and scanned:
+it is built once and handed to the publishing job, which builds nothing itself.
+
+The base image is followed by tag (`python:3.15-slim`), not pinned by digest. That is a decision:
+it lets the weekly rebuild pick up operating-system patches without anybody merging a pull request.
+The price is trust in the official image behind that tag.
 
 ### Make a password hash
 

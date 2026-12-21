@@ -7,6 +7,29 @@ All notable changes to bunkerweb-whitelister. The format follows
 
 ## [Unreleased]
 
+Findings of the fourth audit (unit review of 0.5.2) that need no change in the application.
+
+### Security
+- **The published image is the tested image.** CI and the weekly rebuild build the image once,
+  test and scan it, and hand that very archive to the publishing job. So far the publishing job
+  built a second time, and that second build was what got pushed. The publishing job now runs no
+  third-party action at all.
+- **A failed Debian upgrade fails the build.** A stray `|| true` in the Dockerfile covered the
+  whole package step, so an image without the security upgrades could have built green.
+- **The CI tools are pinned with hashes** (`requirements-dev.txt`) like the runtime packages.
+- The weekly rebuild only takes a tag that is exactly `vX.Y.Z` and lies on `main`.
+- The Dockerfile no longer loads a build frontend by tag.
+
+### Changed
+- Compose example: the BunkerWeb API account of the whitelister comes from an ACL file with the
+  three rights it needs, not from the admin bootstrap variables.
+- Compose example: BunkerWeb and the scheduler reach the whitelister through the alias
+  `whitelister-web`, which exists on `bw-services` only. With the plain name, Docker could answer
+  with the address on the other shared network, and requests would then arrive from an address
+  outside `TRUSTED_PROXIES` and `LIST_ALLOWED_NETWORKS`. Existing setups keep working as they are;
+  to adopt it, add the alias and change `REVERSE_PROXY_HOST`, `WHITELIST_IP_URLS` and
+  `WHITELIST_URL` together.
+
 ## [0.5.2] - 2026-12-21
 
 Hardening after an outside review of 0.5.1. None of its points was exploitable in the shipped

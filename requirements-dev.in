@@ -1,0 +1,5 @@
+# Tools of the CI test job. Compile with: scripts/compile-requirements.sh
+-c requirements.txt
+pytest
+ruff
+pip-audit

@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Pinned to the current Python release line. The tag is written out in both FROM lines (no ARG)
 # so that Dependabot sees it and proposes the next line; CI rebuilds and scans every change.
 FROM python:3.15-slim AS build
@@ -26,7 +25,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tzdata \
  && apt-get purge -y --auto-remove \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache \
- && pip uninstall -y pip setuptools wheel 2>/dev/null || true \
+ && { pip uninstall -y pip setuptools wheel 2>/dev/null || true; } \
  && rm -rf /usr/local/lib/python3*/ensurepip \
  && groupadd --system --gid 10001 whitelister \
  && useradd --system --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin whitelister \

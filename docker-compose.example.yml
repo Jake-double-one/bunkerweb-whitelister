@@ -1,7 +1,7 @@
 # Example: the whitelister next to a BunkerWeb 1.6 stack (bunkerweb, bw-scheduler, bw-api).
 # Copy what you need into your own compose file; the BunkerWeb services are only sketched here.
 #
-# Flow: the scheduler downloads http://whitelister:8080/ips.txt (WHITELIST_IP_URLS), the
+# Flow: the scheduler downloads http://whitelister-web:8080/ips.txt (WHITELIST_IP_URLS), the
 # whitelister tells the API to drop the cached copy whenever the list changes, and the
 # scheduler then re-downloads it and reloads BunkerWeb within seconds.
 
@@ -18,8 +18,12 @@ services:
     volumes:
       - whitelister-data:/data
     networks:
-      - bw-services                     # reachable by bunkerweb (reverse proxy) and bw-scheduler (list download)
-      - bw-universe                     # reachable to bw-api
+      # BunkerWeb and the scheduler share both networks with this container, so the plain name
+      # `whitelister` could resolve to either one. The alias exists on bw-services only: requests to
+      # it always arrive from the addresses that TRUSTED_PROXIES and LIST_ALLOWED_NETWORKS name.
+      bw-services:                      # reached by bunkerweb (reverse proxy) and bw-scheduler (list download)
+        aliases: [whitelister-web]
+      bw-universe:                      # reaches bw-api
     read_only: true
     tmpfs:
       - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
@@ -38,7 +42,7 @@ services:
       # Publish the UI through BunkerWeb (autoconf). Adjust the host name.
       - "bunkerweb.SERVER_NAME=whitelist.example.com"
       - "bunkerweb.USE_REVERSE_PROXY=yes"
-      - "bunkerweb.REVERSE_PROXY_HOST=http://whitelister:8080"
+      - "bunkerweb.REVERSE_PROXY_HOST=http://whitelister-web:8080"
       - "bunkerweb.REVERSE_PROXY_URL=/"
       - "bunkerweb.USE_WHITELIST=no"     # never let the whitelist bypass checks on the whitelister itself
       - "bunkerweb.LIMIT_REQ_URL_1=/login"
@@ -59,7 +63,7 @@ services:
     environment:
       - USE_WHITELIST=yes
       # Must be byte-identical to WHITELIST_URL in .env (the whitelister names BunkerWeb's cache file from it).
-      - WHITELIST_IP_URLS=http://whitelister:8080/ips.txt?token=${LIST_TOKEN}
+      - WHITELIST_IP_URLS=http://whitelister-web:8080/ips.txt?token=${LIST_TOKEN}
       # ... your other global settings
     networks:
       - bw-universe
@@ -68,12 +72,14 @@ services:
   bw-api:
     image: bunkerity/bunkerweb-api:1.6.17
     environment:
-      - API_USERNAME=whitelister
-      - API_PASSWORD=${BW_API_PASSWORD}
+      # The whitelister's account is NOT the API admin (API_USERNAME / API_PASSWORD): it comes from the
+      # ACL file below with cache_read, cache_delete and job_run only (README, "BunkerWeb side").
+      - API_ACL_BOOTSTRAP_FILE=/acl/bootstrap.json
       - API_WHITELIST_IPS=10.20.40.0/24   # bw-universe only: that is where the whitelister talks from
-      # Give this user cache_read, cache_delete and job_execute only (API_ACL_BOOTSTRAP_FILE), not admin.
       - API_RATE_LIMIT_RULES=DELETE /cache* 30r/m
-      # ... database settings shared with the scheduler
+      # ... your own admin account and the database settings shared with the scheduler
+    volumes:
+      - ./bw-api-acl.json:/acl/bootstrap.json:ro   # the JSON from the README with BW_API_PASSWORD filled in
     networks:
       - bw-universe
 
