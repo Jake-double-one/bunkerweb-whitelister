@@ -7,9 +7,44 @@ All notable changes to bunkerweb-whitelister. The format follows
 
 ## [Unreleased]
 
-Findings of the fourth audit (unit review of 0.5.2) that need no change in the application.
+## [0.5.3] - 2026-12-21
 
-### Security
+Fixes from the fourth audit (a unit review of 0.5.2, `docs/security-audit/run-4/`): nothing
+critical or high; two medium and fourteen low findings, most of them conditional.
+
+### Security: behaviour
+- **Links refuse internal and shared addresses.** A redemption no longer lists private,
+  carrier-NAT or link-local addresses, IPv6 tunnel and translation ranges, or the proxy's own
+  address. Behind such an address any number of clients can stand, so one redemption would have
+  unlocked strangers. The page says so and asks the guest to use their own connection. New
+  setting `INVITE_PREFIX_V6` (default 64) for networks where a /64 is shared.
+- **`/import` checks the session before it reads the body.** Without a session nobody gets
+  256 KiB parsed any more. A form `charset` other than UTF-8 is refused (415) on every request with a body:
+  the form parser would otherwise decode with any codec the client names, and some are slow.
+- **No shared login lock by default.** Anybody could close the login for every new browser
+  with about 31 wrong passwords a minute. The per-address lock and the two password-check
+  slots remain; `LOGIN_GLOBAL_BUDGET` brings the shared lock back for those who want it.
+- **People who share your address cannot lock you out.** A browser that has logged in before
+  is counted apart from its address, and a valid invitation link opens even while its address
+  is locked for wrong tokens.
+- **A link never grants more than today's `MAX_DAYS`**, even when it was made under a higher
+  limit.
+- **Sessions end on the first start that records the password.** An upgrade from before 0.4.7
+  together with a password change left the old sessions valid.
+- **One address service can no longer veto the own-address check.** Two services that agree
+  now outvote one that names something else; one service alone still decides nothing.
+- **`/ips.txt` treats `Via`, `X-Forwarded-Port` and the configured `CLIENT_IP_HEADER` as
+  proxy metadata** and refuses such requests; a start-up warning names the case where a
+  trusted proxy lies inside `LIST_ALLOWED_NETWORKS` without `LIST_TOKEN`.
+- **A trusted proxy that names no client is not taken as the client.** Such a request has no
+  address: login and redemption refuse it instead of sharing one identity among all callers.
+  **Check before upgrading:** if you open the whitelister directly from an address inside
+  `TRUSTED_PROXIES` (not through the proxy), or `CLIENT_IP_HEADER` names a header your proxy
+  does not send, login now answers "forbidden"; the log says which header was missing.
+- **Removals made before 0.4.3 are found more reliably:** a second one-time pass also sees a
+  removal that is no longer the latest history line of an address.
+
+### Security: build and release
 - **The published image is the tested image.** CI and the weekly rebuild build the image once,
   test and scan it, and hand that very archive to the publishing job. So far the publishing job
   built a second time, and that second build was what got pushed. The publishing job now runs no
@@ -337,7 +372,8 @@ First release.
 - Security audit (Cloudflare security-audit skill, standard profile) with all confirmed findings
   fixed; reports under `docs/security-audit/run-1/`.
 
-[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/8a3303f...v0.5.2
 [0.5.1]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/v0.5.0...8a3303f
 [0.5.0]: https://github.com/Jake-double-one/bunkerweb-whitelister/compare/0e5f76b...v0.5.0

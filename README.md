@@ -49,11 +49,13 @@ The page sits in front of a sensitive control, so it is built accordingly:
   Comparison is constant-time; with a hash the full PBKDF2 work runs for wrong
   passwords too.
 - **Login throttling.** Per client (IPv4 address, IPv6 /64): after `LOGIN_MAX_FAILURES` the
-  client waits `LOGIN_LOCK_SECONDS`, doubling with every further failure (max 1 h). More than
-  30 failures per minute from all clients together close the login for a minute, so a
-  distributed guessing run costs attempts rather than CPU. A browser that has logged in before
-  carries a signed marker and is let past that shared lock (its own lock still applies), so
-  strangers cannot keep you out with wrong passwords. Password hashing runs off the
+  client waits `LOGIN_LOCK_SECONDS`, doubling with every further failure (max 1 h). A browser
+  that has logged in before carries a signed marker and is counted apart from everybody else
+  on its address, so people who share your address cannot lock you out; its own failures
+  still lock it. There is no lock that all clients share by default: anybody could close the
+  login for everyone with a few wrong passwords a minute. `LOGIN_GLOBAL_BUDGET` brings it
+  back (wrong passwords per minute from all clients together before the login closes for a
+  minute; browsers with the marker pass it). Password hashing runs off the
   event loop, at most two checks at a time. Cross-site posts are refused without counting.
   Every attempt is written to the audit log.
 - **Sessions.** Signed, time-limited cookie (`itsdangerous`), `HttpOnly`,
@@ -70,8 +72,9 @@ The page sits in front of a sensitive control, so it is built accordingly:
   disabled so there is exactly one place that decides. Name the ingress address alone (the
   compose example pins BunkerWeb to `10.20.30.2`), never a shared subnet: every host inside
   `TRUSTED_PROXIES` can choose the client identity it reports.
-- **The plain list is not public.** `/ips.txt` answers only direct requests (any
-  forwarding header means "came through a proxy" and is refused) from
+- **The plain list is not public.** `/ips.txt` answers only direct requests (a forwarding
+  header, `Via` or the configured `CLIENT_IP_HEADER` means "came through a proxy" and is
+  refused) from
   `LIST_ALLOWED_NETWORKS`, and requires `LIST_TOKEN` in the URL when one is set (the example
   configuration sets one; the footer never shows it).
 - **Headers.** Strict CSP (`default-src 'none'`, scripts, styles and fonts from `self`
@@ -147,7 +150,7 @@ options and the BunkerWeb labels that publish the page.
 
 | Tag | What you get |
 |---|---|
-| `0.5.2` (exact version) | That release as it was built. Never changes, so it also never gets newer operating-system patches. |
+| `0.5.3` (exact version) | That release as it was built. Never changes, so it also never gets newer operating-system patches. |
 | `0.5` (release line) | The newest `0.5.x` release, built again every Monday on the current base image. Pulling it now and then keeps the system packages patched without waiting for a release. |
 | `latest` | Like the release line tag, but follows the newest release across lines. |
 | `main` | The development state after every change. Not meant for production. |
@@ -164,7 +167,7 @@ The price is trust in the official image behind that tag.
 ### Make a password hash
 
 ```bash
-docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.2 python -m whitelister.hashpw
+docker run --rm -it ghcr.io/jake-double-one/bunkerweb-whitelister:0.5.3 python -m whitelister.hashpw
 ```
 
 ## Configuration
@@ -177,7 +180,8 @@ All variables may be given as `NAME_FILE` (path to a secret) instead.
 | `WHITELISTER_PASSWORD_HASH` | | PBKDF2 hash from `python -m whitelister.hashpw` |
 | `SESSION_SECRET` | generated | 32+ characters; stored under `/data/session.key` when unset |
 | `SESSION_HOURS` | `12` | Session lifetime |
-| `LOGIN_MAX_FAILURES` / `LOGIN_LOCK_SECONDS` | `3` / `30` | Throttling |
+| `LOGIN_MAX_FAILURES` / `LOGIN_LOCK_SECONDS` | `3` / `30` | Throttling per client |
+| `LOGIN_GLOBAL_BUDGET` | `0` | Wrong passwords per minute from all clients together before the login closes for a minute; `0` = no shared lock |
 | `TRUSTED_PROXIES` | required | Networks whose forwarding headers are trusted, or `none` |
 | `CLIENT_IP_HEADER` | `X-Forwarded-For` | Header carrying the client address |
 | `COOKIE_SECURE` | `yes` | `Secure` cookies with `__Host-` prefix (needs HTTPS) |
@@ -194,6 +198,7 @@ All variables may be given as `NAME_FILE` (path to a secret) instead.
 | `SELF_ADDRESS_URLS` | three services | Two to five `https://` services that answer with the caller's address as plain text |
 | `SELF_ADDRESS_INTERVAL` | `300` | Seconds between checks (60 to 3600) |
 | `SELF_ADDRESS_LABEL` | `Home connection` | Label of the automatic entry |
+| `INVITE_PREFIX_V6` | `64` | How much of an IPv6 address a link lists (64 to 128); raise it where a /64 is shared by several parties |
 | `INVITE_QR` | `yes` | Show the invitation link as a QR code beside the invitation, to open it on a second device |
 | `INVITE_WAIT_SECONDS` | `30` | Countdown shown after a link is redeemed, while BunkerWeb picks the list up; `0` = none |
 | `BW_API_URL` | | e.g. `http://bw-api:8888`; unset = no API, list only |
@@ -255,6 +260,11 @@ IP addresses: create a link under **Invitations** and send it to them.
   an hour changes nothing). Colleagues can share one link; each new address uses one slot.
   "Unlimited" still stops at 1000 addresses per link, and links stop adding new entries when
   the list is within 500 rows of its limit of 5000: that room stays yours.
+- **Which address.** A link lists the address the guest connects from: the IPv4 address
+  itself, or for IPv6 the surrounding /64 (`INVITE_PREFIX_V6`). It refuses addresses behind
+  which many clients can stand: private and carrier-NAT ranges, link-local addresses, IPv6
+  tunnel and translation ranges, and the proxy's own address. If guests reach BunkerWeb with
+  such an address, the proxy chain hides the real one and no link can help.
 
 A link only ever adds. An address you listed yourself keeps its label, origin and period (a
 permanent entry stays permanent); the link can only lengthen it, and only while it has budget
@@ -297,9 +307,9 @@ their address after the provider hands out a new one. Switch it on with `SELF_AD
 - **Where the address comes from.** Every `SELF_ADDRESS_INTERVAL` seconds the container asks
   the services in `SELF_ADDRESS_URLS` over HTTPS which address its request came from (by
   default `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, three different
-  operators). The address is taken only when at least two answer and every answer is the same
-  single public IPv4 address. One wrong or compromised service therefore cannot put a foreign
-  address on your list; private and carrier-NAT addresses are refused. IPv6 is not covered.
+  operators). The address is taken only when at least two services name it and they are the
+  majority of those that answered. One wrong or compromised service can therefore neither put a
+  foreign address on your list nor keep the right one off it; private and carrier-NAT addresses are refused. IPv6 is not covered.
   The services must sit on different hosts. Each gets ten seconds and may answer with at most
   64 bytes, uncompressed and without a redirect; proxy settings from the environment are
   ignored on purpose, because a proxy's address is not your connection's.
@@ -388,6 +398,12 @@ were confirmed (five low, one informational; all fixed in 0.4.7 with regression 
 leads need facts only the running deployment or the GitHub settings can show; two of them were
 closed from the source side in 0.4.7 anyway (no trailing-slash redirects, publishing in its own
 job with SHA-pinned actions).
+
+A fourth run on 0.5.2 used the skill's newer unit-review workflow (every file read by a reviewer,
+a second check of each finding, cross-unit, history, dependency and chain passes; no code
+executed). Nothing critical or high; two medium and fourteen low findings, most of them
+conditional, fixed in 0.5.3. `docs/security-audit/run-4/` holds the report and a table of what
+became of each finding; `THREAT-MODEL.md` is the threat model the reviewers worked from.
 
 ## License
 

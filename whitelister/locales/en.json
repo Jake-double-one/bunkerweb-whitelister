@@ -167,7 +167,7 @@
   "invite.eyebrow": "Access invitation",
   "invite.closed_title": "This link is no longer valid",
   "invite.closed_text": "The link has expired, was revoked or never existed. Please ask for a new one.",
-  "invite.no_address": "Your address could not be determined, so nothing can be unlocked from here.",
+  "invite.no_address": "Nothing can be unlocked from here: your address could not be determined, or it belongs to an internal or shared network. Open the link from your own internet connection.",
   "invite.exhausted": "This link has used up its addresses. Please ask for a new one.",
   "invite.removed": "This address was removed from the list by the operator, so this link cannot unlock it again. Please ask for a new link.",
   "invite.failed": "The address could not be added right now. Please try again in a moment.",

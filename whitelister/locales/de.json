@@ -161,7 +161,7 @@
   "invite.eyebrow": "Zugangseinladung",
   "invite.closed_title": "Dieser Link ist nicht mehr gültig",
   "invite.closed_text": "Der Link ist abgelaufen, wurde zurückgezogen oder hat nie existiert. Bitte um einen neuen bitten.",
-  "invite.no_address": "Ihre Adresse konnte nicht ermittelt werden, deshalb kann von hier aus nichts freigeschaltet werden.",
+  "invite.no_address": "Von hier aus kann nichts freigeschaltet werden: Ihre Adresse ließ sich nicht ermitteln, oder sie gehört zu einem internen oder geteilten Netz. Öffnen Sie den Link von Ihrem eigenen Internetanschluss aus.",
   "invite.exhausted": "Dieser Link hat seine Adressen aufgebraucht. Bitte um einen neuen bitten.",
   "invite.removed": "Diese Adresse wurde vom Betreiber von der Liste entfernt; dieser Link kann sie nicht erneut freischalten. Bitte um einen neuen Link bitten.",
   "invite.failed": "Die Adresse konnte gerade nicht eingetragen werden. Bitte gleich noch einmal versuchen.",

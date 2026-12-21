@@ -1,3 +1,3 @@
 """bunkerweb-whitelister: a small, password-protected front end for BunkerWeb's global IP whitelist."""
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"

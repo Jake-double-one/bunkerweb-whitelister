@@ -75,6 +75,8 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., None]:
         "DATA_DIR": str(tmp_path),
         "COOKIE_SECURE": "no",
         "TRUSTED_PROXIES": "10.0.0.0/8",
+        # the plain test client (192.0.2.2, no proxy in between) stands for the scheduler fetching the list
+        "LIST_ALLOWED_NETWORKS": "127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 192.0.2.0/24",
         "BW_API_URL": "http://bw-api:8888",
         "BW_API_USERNAME": "admin",
         "BW_API_PASSWORD": "secret",

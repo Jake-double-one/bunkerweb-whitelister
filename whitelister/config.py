@@ -16,6 +16,32 @@ from urllib.parse import urlsplit
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
+# Addresses a guest link never lists: behind each of them any number of clients can stand, so one
+# redemption would unlock strangers. Private and carrier-NAT ranges, link-local, loopback, and the
+# IPv6 ranges that carry an IPv4 address in their low bits (tunnels and translators).
+INVITE_REFUSED_NETWORKS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "::/127",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+        "2001::/32",
+        "2002::/16",
+        "fc00::/7",
+        "fe80::/10",
+        "fec0::/10",
+    )
+)
+
 PRIVATE_NETWORKS = (
     "127.0.0.0/8",
     "::1/128",
@@ -109,6 +135,7 @@ class Settings:
     session_hours: int
     login_max_failures: int
     login_lock_seconds: int
+    login_global_budget: int  # wrong passwords per minute from everybody together before the login closes for a minute; 0 = no shared lock
 
     # Where requests come from
     trusted_proxies: tuple[IPNetwork, ...]
@@ -116,6 +143,7 @@ class Settings:
     cookie_secure: bool
     public_url: str | None  # absolute origin for links sent to other people; derived from the request when unset
     invite_wait_seconds: int  # countdown shown after a redemption while BunkerWeb picks the list up; 0 = none
+    invite_prefix_v6: int  # how much of an IPv6 address a link lists (64 = the usual home network)
     invite_qr: bool  # QR code of the link beside the invitation, to open it on a second device
     hsts: bool
 
@@ -251,7 +279,9 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
         self_hosts.add(host.lower().rstrip("."))
     if not 2 <= len(self_urls) <= 5 or len(self_hosts) != len(self_urls):
         # two addresses on one host would be one operator answering twice
-        raise ConfigError("SELF_ADDRESS_URLS: name two to five services on different hosts (an address counts only when they agree)")
+        raise ConfigError(
+            "SELF_ADDRESS_URLS: name two to five services on different hosts (an address counts when two of them name it)"
+        )
 
     return Settings(
         password=password,
@@ -260,11 +290,13 @@ def load_settings(env_data_dir: str | None = None) -> Settings:
         session_hours=_int("SESSION_HOURS", 12, minimum=1, maximum=24 * 30),
         login_max_failures=_int("LOGIN_MAX_FAILURES", 3, minimum=1, maximum=100),
         login_lock_seconds=_int("LOGIN_LOCK_SECONDS", 30, minimum=1, maximum=3600),
+        login_global_budget=_int("LOGIN_GLOBAL_BUDGET", 0, minimum=0, maximum=100000),
         trusted_proxies=trusted_proxies,
         client_ip_header=client_ip_header,
         cookie_secure=_bool("COOKIE_SECURE", True),
         public_url=public_url,
         invite_wait_seconds=_int("INVITE_WAIT_SECONDS", 30, minimum=0, maximum=600),
+        invite_prefix_v6=_int("INVITE_PREFIX_V6", 64, minimum=64, maximum=128),
         invite_qr=_bool("INVITE_QR", True),
         hsts=_bool("HSTS", False),
         list_allowed_networks=_networks("LIST_ALLOWED_NETWORKS", PRIVATE_NETWORKS),

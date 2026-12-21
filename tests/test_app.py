@@ -21,7 +21,7 @@ def run(coro):
     return asyncio.run(coro)
 
 
-async def _client(app, peer="10.0.0.2"):
+async def _client(app, peer="192.0.2.2"):
     transport = httpx.ASGITransport(app=app, client=(peer, 12345))
     return httpx.AsyncClient(transport=transport, base_url="http://whitelist.test", headers={"host": "whitelist.test"})
 
@@ -84,7 +84,7 @@ def test_login_page_shows_client_ip_and_headers(make_client):
     app, _, _ = make_client()
 
     async def go():
-        async with app.router.lifespan_context(app), await _client(app) as c:
+        async with app.router.lifespan_context(app), await _client(app, peer="10.0.0.2") as c:
             r = await c.get("/login", headers=PROXY_HEADERS)
             assert r.status_code == 200
             assert "203.0.113.42" in r.text
@@ -110,7 +110,7 @@ def test_login_wrong_password_then_lockout(make_client):
             r = await login(c, PASSWORD)  # locked even with the right password
             assert r.status_code == 429
             # another client is unaffected
-            async with await _client(app, peer="10.0.0.9") as other:
+            async with await _client(app, peer="192.0.2.9") as other:
                 r = await login(other, PASSWORD, headers={"x-forwarded-for": "198.51.100.7"})
                 assert r.status_code == 303
 
@@ -161,7 +161,7 @@ def test_ipv6_rotation_shares_one_throttle_key(make_client):
     app, _, _ = make_client(LOGIN_MAX_FAILURES="2")
 
     async def go():
-        async with app.router.lifespan_context(app), await _client(app) as c:
+        async with app.router.lifespan_context(app), await _client(app, peer="10.0.0.2") as c:
             await login(c, "nope", headers={"x-forwarded-for": "2001:db8:1:2::1"})
             await login(c, "nope", headers={"x-forwarded-for": "2001:db8:1:2::2"})
             r = await login(c, PASSWORD, headers={"x-forwarded-for": "2001:db8:1:2:ffff::9"})
@@ -176,7 +176,7 @@ def test_unresolvable_client_cannot_log_in(make_client):
     app, _, _ = make_client()
 
     async def go():
-        async with app.router.lifespan_context(app), await _client(app) as c:
+        async with app.router.lifespan_context(app), await _client(app, peer="10.0.0.2") as c:
             r = await login(c, PASSWORD, headers={"x-forwarded-for": "203.0.113.5, garbage"})
             assert r.status_code == 403
 
@@ -214,8 +214,8 @@ def test_add_extend_delete_flow_triggers_bunkerweb(make_client, fake_bw):
     app, store, _ = make_client()
 
     async def go():
-        async with app.router.lifespan_context(app), await _client(app) as c:
-            await login(c)
+        async with app.router.lifespan_context(app), await _client(app, peer="10.0.0.2") as c:
+            await login(c, headers=PROXY_HEADERS)
             page = await c.get("/", headers=PROXY_HEADERS)
             assert "not on the whitelist yet" in page.text
             token = csrf_of(page.text)
@@ -1522,7 +1522,7 @@ def test_a_new_password_ends_the_sessions_of_the_old_one(env, fake_bw, tmp_path)
 
 
 def test_strangers_cannot_lock_a_browser_that_logged_in_before_out(make_client, fake_bw):
-    app, _store, _settings = make_client()
+    app, _store, _settings = make_client(LOGIN_GLOBAL_BUDGET="30")  # the shared lock is a setting, off by default
 
     async def run():
         async with await _proxied(app) as c:
@@ -1605,7 +1605,7 @@ def test_known_browser_still_has_its_own_lock_and_dies_with_the_password(env, fa
     from whitelister.entries import EntryStore
 
     def build(password):
-        env(WHITELISTER_PASSWORD=password)
+        env(WHITELISTER_PASSWORD=password, LOGIN_GLOBAL_BUDGET="30")
         return create_app(load_settings(), store=EntryStore(tmp_path / "w.sqlite3"))
 
     origin = {"Origin": "http://wl.example"}
@@ -1714,7 +1714,8 @@ def test_own_address_needs_agreeing_answers_and_keeps_the_last_state_otherwise(m
         assert await auto.check(t0) is True  # two of three agree, the third is down
         before = store.find("93.184.216.50").expires_at
         cases = [
-            ({"a.example": "93.184.216.50", "b.example": "151.101.1.1", "c.example": "93.184.216.50"}, "disagree"),  # one liar is enough
+            ({"a.example": "93.184.216.50", "b.example": "151.101.1.1", "c.example": "151.101.1.2"}, "disagree"),  # no two agree
+            ({"a.example": "151.101.1.1", "b.example": httpx.ConnectError("down"), "c.example": "93.184.216.50"}, "disagree"),  # one each
             ({"a.example": "93.184.216.50", "b.example": 500, "c.example": httpx.ReadTimeout("slow")}, "no_answer"),
             ({"a.example": "10.0.0.5", "b.example": "100.64.1.1", "c.example": "192.168.1.1"}, "no_answer"),  # not public
             (
@@ -2103,3 +2104,272 @@ def test_a_malformed_password_hash_is_reported_at_start(make_client, fake_bw):
     for bad in ("pbkdf2_sha256$600000$...", good.replace("pbkdf2_sha256", "md5"), good[:-6], "plain-password-by-mistake"):
         with pytest.raises(ConfigError):
             make_client(WHITELISTER_PASSWORD=None, WHITELISTER_PASSWORD_HASH=bad)
+
+
+# --- audit run-4 (0.5.3) -------------------------------------------------------------------------
+
+
+def test_one_address_service_can_neither_win_nor_veto(make_client, fake_bw):
+    answers = {"a.example": "93.184.216.50", "b.example": "93.184.216.50", "c.example": "151.101.1.1"}
+    _app, store, auto, _refreshes = _self_app(make_client, answers)
+
+    async def run():
+        assert await auto.check() is True  # two agree, one names something else: the two count
+        assert [e.network for e in store.list()] == ["93.184.216.50"] and auto.status.error is None
+        answers.update({"a.example": "151.101.1.9", "b.example": httpx.ConnectError("down")})  # now it is 1 against 1
+        assert await auto.check() is False and auto.status.error == "disagree"
+        assert [e.network for e in store.list()] == ["93.184.216.50"]
+
+    asyncio.run(run())
+
+
+def test_links_do_not_list_internal_shared_or_proxy_addresses(make_client, fake_bw):
+    app, store, _settings = make_client()
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text))
+        token = url.rsplit("/", 1)[1]
+        internal = ("192.168.1.20", "172.20.0.1", "100.64.3.4", "169.254.7.7", "10.0.0.77", "fd00::5", "fe80::1", "192.0.0.2", "198.18.0.5")
+        for ip in (*internal, "2001:0:53aa:64c::1", "2002:c000:204::1", "64:ff9b::c000:204"):
+            async with _guest(app, ip) as g:
+                r = await g.get(f"/i/{token}")
+                assert r.status_code == 200 and "<button" not in r.text, ip
+                assert (await g.post(f"/i/{token}", headers=HDR)).status_code == 400, ip
+        assert store.count() == 0
+        async with _guest(app, "198.51.100.30") as g:  # an ordinary public address still works
+            assert (await g.post(f"/i/{token}", headers=HDR)).status_code == 200
+
+    asyncio.run(run())
+
+
+def test_link_prefix_for_ipv6_is_a_setting(make_client, fake_bw):
+    from whitelister.config import ConfigError
+
+    app, store, _settings = make_client(INVITE_PREFIX_V6="128")
+
+    async def run():
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text))
+        async with _guest(app, "2a01:db8:1:2::77") as g:
+            assert (await g.post("/i/" + url.rsplit("/", 1)[1], headers=HDR)).status_code == 200
+        assert [e.network for e in store.list()] == ["2a01:db8:1:2::77"]
+
+    asyncio.run(run())
+    with pytest.raises(ConfigError):
+        make_client(INVITE_PREFIX_V6="48")
+
+
+def test_link_period_never_exceeds_the_limit_that_applies_today(env, fake_bw, tmp_path):
+    from whitelister.app import create_app
+    from whitelister.config import load_settings
+    from whitelister.entries import EntryStore
+
+    def build(max_days):
+        env(MAX_DAYS=max_days)
+        return create_app(load_settings(), store=EntryStore(tmp_path / "w.sqlite3"))
+
+    async def run():
+        app = build("365")
+        async with await _proxied(app) as c:
+            await login(c)
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text), access_days="30")
+        app = build("7")  # the operator tightened the limit after the link was made
+        async with _guest(app, "198.51.100.31") as g:
+            assert (await g.post("/i/" + url.rsplit("/", 1)[1], headers=HDR)).status_code == 200
+        left = app.state.store.find("198.51.100.31").expires_at - datetime.now(UTC)
+        assert timedelta(days=6) < left <= timedelta(days=7)
+
+    asyncio.run(run())
+
+
+def test_sessions_end_on_the_first_start_that_records_the_password(env, fake_bw, tmp_path):
+    from whitelister.app import CREDENTIAL_KEY, create_app
+    from whitelister.config import load_settings
+    from whitelister.entries import EntryStore
+
+    async def run():
+        store = EntryStore(tmp_path / "w.sqlite3")
+        app = create_app(load_settings(), store=store)
+        async with await _proxied(app) as c:
+            await login(c)
+            cookies = dict(c.cookies)
+        store._conn.execute("DELETE FROM meta WHERE key = ?", (CREDENTIAL_KEY,))  # as a database from before 0.4.7
+        app = create_app(load_settings(), store=store)
+        async with await _proxied(app) as c:
+            c.cookies.update(cookies)
+            assert (await c.get("/")).status_code == 303
+
+    asyncio.run(run())
+
+
+def test_a_shared_address_cannot_lock_out_a_known_browser_or_a_valid_link(make_client, fake_bw):
+    app, _store, _settings = make_client()
+    origin = {"Origin": "http://wl.example"}
+
+    async def run():
+        async with _guest(app, "198.51.100.40") as c:
+            r = await c.post("/login", data={"password": PASSWORD}, headers=origin)
+            assert r.status_code == 303
+            url, _ = await _make_invite(c, _csrf((await c.get("/")).text))
+            known = {k: v for k, v in dict(c.cookies).items() if k == "wl_known"}
+        token = url.rsplit("/", 1)[1]
+        async with _guest(app, "198.51.100.40") as other:  # somebody else on the same address
+            for _ in range(6):
+                await other.post("/login", data={"password": "wrong-password-xx"}, headers=origin)
+                await other.get("/i/" + "x" * 32)
+            assert (await other.post("/login", data={"password": PASSWORD}, headers=origin)).status_code == 429
+            assert (await other.get("/i/" + "y" * 32)).status_code == 429  # wrong tokens stay throttled
+            assert (await other.get(f"/i/{token}")).status_code == 200  # the valid link is its own credential
+        async with _guest(app, "198.51.100.40") as back:
+            back.cookies.update(known)
+            assert (await back.post("/login", data={"password": PASSWORD}, headers=origin)).status_code == 303
+
+    asyncio.run(run())
+
+
+def test_no_shared_login_lock_by_default(make_client, fake_bw):
+    app, _store, settings = make_client()
+    assert settings.login_global_budget == 0
+
+    async def run():
+        for i in range(40):
+            async with _guest(app, f"198.51.100.{i + 1}") as g:
+                await g.post("/login", data={"password": "wrong-password-xx"}, headers={"Origin": "http://wl.example"})
+        async with _guest(app, "203.0.113.200") as fresh:
+            r = await fresh.post("/login", data={"password": PASSWORD}, headers={"Origin": "http://wl.example"})
+            assert r.status_code == 303
+
+    asyncio.run(run())
+
+
+def test_import_needs_the_session_before_the_body_and_odd_charsets_are_refused(make_client, fake_bw):
+    app, store, _settings = make_client()
+    body = json.dumps({"entries": [{"network": "192.0.2.1", "label": "x", "expires_at": None}]})
+
+    async def run():
+        async with _guest(app, "198.51.100.50") as g:  # no session: redirected, nothing parsed or stored
+            r = await g.post("/import", data={"_csrf": "x"}, files={"file": ("w.json", body, "application/json")})
+            assert r.status_code == 303 and r.headers["location"] == "/login" and store.count() == 0
+            odd = (
+                "multipart/form-data; boundary=b; charset=punycode",
+                'application/x-www-form-urlencoded; charset="utf-7"',
+                "application/x-www-form-urlencoded; charset=utf-8; charset=utf-7",  # the parser takes the last one
+                'multipart/form-data; boundary="b; charset=utf-8"; charset=punycode',
+                "application/x-www-form-urlencoded;CHARSET = UTF-16",
+            )
+            for ctype in odd:
+                r = await g.post("/login", content=b"password=x", headers={"Content-Type": ctype, "Origin": "http://wl.example"})
+                assert r.status_code == 415, ctype
+            r = await g.post("/login", content=b"password=x", headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
+            assert r.status_code == 401
+        async with await _proxied(app) as c:
+            await login(c)
+            csrf = _csrf((await c.get("/")).text)
+            assert (await c.post("/import", data={"_csrf": csrf})).status_code == 303 and store.count() == 0  # no file
+            assert (await c.post("/import", data={"_csrf": "bad"}, files={"file": ("w.json", body, "application/json")})).status_code == 303
+            assert store.count() == 0
+            await c.post("/import", data={"_csrf": csrf}, files={"file": ("w.json", body, "application/json")})
+            assert store.count() == 1
+
+    asyncio.run(run())
+
+
+def test_proxy_metadata_closes_the_list_and_a_silent_proxy_is_no_client(make_client, fake_bw):
+    from whitelister.security import resolve_client_ip
+
+    app, _store, settings = make_client(CLIENT_IP_HEADER="CF-Connecting-IP")
+    assert resolve_client_ip("10.0.0.5", {}, settings.trusted_proxies, "CF-Connecting-IP") == (None, True)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("10.0.0.3", 1)), base_url="http://t") as c:
+            assert (await c.get("/ips.txt")).status_code == 200
+            for name in ("CF-Connecting-IP", "Via", "X-Forwarded-Port", "X-Real-IP"):
+                assert (await c.get("/ips.txt", headers={name: "198.51.100.1"})).status_code == 403, name
+            r = await c.post("/login", data={"password": PASSWORD})  # through the proxy, but it names no client
+            assert r.status_code == 403
+
+    asyncio.run(run())
+
+
+def test_second_backfill_sees_a_removal_that_is_not_the_latest_line(tmp_path):
+    import sqlite3
+
+    from whitelister.entries import EntryStore
+
+    path = tmp_path / "old.sqlite3"
+    store = EntryStore(path)
+    t0 = datetime.now(UTC) - timedelta(days=5)
+    a = store.invite_create("a" * 64, "A", t0 + timedelta(days=30), 14, 5, t0, "op")
+    b = store.invite_create("b" * 64, "B", t0 + timedelta(days=30), 14, 5, t0, "op")
+    for net in ("198.51.100.60", "198.51.100.61", "198.51.100.62"):
+        store.invite_touch_address(a.id, net, t0)
+    store.event_add("delete", "198.51.100.60", "", "op", t0 + timedelta(days=1))  # removed, then another link re-added it,
+    store.invite_touch_address(b.id, "198.51.100.60", t0 + timedelta(days=2))
+    store.event_add("invite_redeem", "198.51.100.60", "B", "", t0 + timedelta(days=2))
+    store.event_add("expire", "198.51.100.60", "", "", t0 + timedelta(days=3))  # ... and that ran out
+    store.event_add("delete", "198.51.100.61", "", "op", t0 + timedelta(days=1))  # removed, then listed by hand again
+    store.event_add("add", "198.51.100.61", "", "op", t0 + timedelta(days=2))
+    store.event_add("expire", "198.51.100.61", "", "", t0 + timedelta(days=3))
+    store.event_add("expire", "198.51.100.62", "", "", t0 + timedelta(days=3))  # simply ran out
+    store.close()
+    raw = sqlite3.connect(path)
+    raw.execute("DELETE FROM meta WHERE key = 'removed_backfill_2'")
+    raw.execute("UPDATE invite_addresses SET removed_at = NULL")
+    raw.commit()
+    raw.close()
+
+    store = EntryStore(path)
+    assert store.invite_address_state(a.id, "198.51.100.60") == "removed"
+    assert store.invite_address_state(b.id, "198.51.100.60") == "known"  # that link added it after the removal
+    assert store.invite_address_state(a.id, "198.51.100.61") == "known"
+    assert store.invite_address_state(a.id, "198.51.100.62") == "known"
+
+
+def test_dropping_the_marker_buys_no_second_set_of_tries(make_client, fake_bw):
+    app, _store, _settings = make_client()
+    origin = {"Origin": "http://wl.example"}
+
+    async def run():
+        async with _guest(app, "198.51.100.70") as c:
+            assert (await c.post("/login", data={"password": PASSWORD}, headers=origin)).status_code == 303
+            known = {k: v for k, v in dict(c.cookies).items() if k == "wl_known"}
+        async with _guest(app, "198.51.100.70") as g:
+            g.cookies.update(known)
+            for _ in range(4):
+                await g.post("/login", data={"password": "wrong-password-xx"}, headers=origin)
+            g.cookies.clear()  # without the marker the address is locked just the same
+            assert (await g.post("/login", data={"password": PASSWORD}, headers=origin)).status_code == 429
+
+    asyncio.run(run())
+
+
+def test_get_with_an_odd_charset_is_not_refused_and_quorum_with_four_services(make_client, fake_bw):
+    app, _store, _settings = make_client()
+
+    async def run():
+        async with _guest(app, "198.51.100.71") as g:
+            assert (await g.get("/login", headers={"Content-Type": "text/plain; charset=iso-8859-1"})).status_code == 200
+
+    asyncio.run(run())
+    from whitelister.selfaddr import AddressLookupError, SelfAddress
+
+    urls = "https://a.example/ip https://b.example/ip https://c.example/ip https://d.example/ip"
+    _a, store, settings = make_client(SELF_ADDRESS="auto", SELF_ADDRESS_URLS=urls)
+    answers = {}
+    mock = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=answers[r.url.host])))
+    auto = SelfAddress(settings, store, "Home", lambda: None, client=mock)
+
+    async def quorum():
+        answers.update({"a.example": "93.184.216.1", "b.example": "93.184.216.1", "c.example": "93.184.216.1", "d.example": "151.101.1.1"})
+        assert await auto.lookup() == "93.184.216.1"  # three of four
+        answers.update({"c.example": "151.101.1.1"})  # two against two: nobody wins
+        with pytest.raises(AddressLookupError):
+            await auto.lookup()
+        answers.update({"c.example": "151.101.1.2"})  # two, one, one: two are not the majority of four
+        with pytest.raises(AddressLookupError):
+            await auto.lookup()
+
+    asyncio.run(quorum())

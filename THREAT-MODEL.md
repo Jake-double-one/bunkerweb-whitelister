@@ -89,8 +89,8 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - input: password, `next`, cookies, `Origin`, `Sec-Fetch-Site`, `Host`
 - invariants:
   - I1 A password check always runs the full comparison or PBKDF2 and at most two run at once. Enforced: `whitelister/security.py` `PasswordChecker`, `whitelister/app.py` `hash_slots`.
-  - I2 A client is locked after `LOGIN_MAX_FAILURES`; the shared lock never applies to a browser carrying a valid known-browser marker, and that marker is bound to the current password. Enforced: `whitelister/security.py` `LoginThrottle`, `whitelister/app.py` `known_browser`.
-  - I3 A session is valid only with a correct signature, within its age and with its id stored server-side; a password change ends all sessions. Enforced: `whitelister/app.py` `current_session`, `whitelister/security.py` `SessionCodec`.
+  - I2 A client is locked after `LOGIN_MAX_FAILURES`; a browser carrying a valid known-browser marker is counted apart from its address, and that marker is bound to the current password. There is no lock shared by all clients unless `LOGIN_GLOBAL_BUDGET` sets one. Enforced: `whitelister/security.py` `LoginThrottle`, `whitelister/app.py` `known_browser`.
+  - I3 A session is valid only with a correct signature, within its age and with its id stored server-side; a password change, or a start without a recorded password fingerprint, ends all sessions. Enforced: `whitelister/app.py` `current_session`, `whitelister/security.py` `SessionCodec`.
   - I4 `next` is only ever a local path. Enforced: `whitelister/app.py` `safe_next`.
 - sinks: session creation, redirect target
 
@@ -99,7 +99,7 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - reached by: P5 (P1 through the operator's browser)
 - input: form fields, import file (JSON, 256 KiB), query of the prefill link
 - invariants:
-  - I5 Every state-changing route requires a session, a same-origin request and the per-session CSRF token. Enforced: `whitelister/app.py` `require_post`, `same_origin`.
+  - I5 Every state-changing route requires a session, a same-origin request and the per-session CSRF token; `/import` checks the session before it parses the body. Enforced: `whitelister/app.py` `require_post`, `same_origin`.
   - I6 Every network that is stored passed the entry policy (prefix limits, no reserved ranges, no scope id, no whitespace). Enforced: `whitelister/entries.py` `parse_network`.
   - I7 The automatic entry (`created_by == "self"`) cannot be extended, removed, imported over or exported. Enforced: `whitelister/app.py` `extend_entry`, `delete_entry`, `import_entries`, `export_entries`.
   - I8 An import is stored completely or not at all. Enforced: `whitelister/entries.py` `EntryStore.atomic`.
@@ -110,9 +110,9 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - reached by: P1, P2
 - input: token in the path, `Host`, `Origin`, the connecting address
 - invariants:
-  - I9 Only the SHA-256 of a token is stored and looked up; unknown, expired and revoked links give the same 404 and count as a failure for the caller's address. Enforced: `whitelister/app.py` `open_invite`.
+  - I9 Only the SHA-256 of a token is stored and looked up; unknown, expired and revoked links give the same 404 and count as a failure for the caller's address (while that address is locked they are refused without counting); a valid link is never refused because of that address's failures. Enforced: `whitelister/app.py` `open_invite`.
   - I10 A GET never changes state; the POST requires a same-origin request. Enforced: `whitelister/app.py` `invite_page`, `invite_redeem`.
-  - I11 A redemption lists only the caller's resolved address (IPv4 host, IPv6 /64) and that address passes the entry policy. Enforced: `whitelister/app.py` `redeemer_network`.
+  - I11 A redemption lists only the caller's resolved address (IPv4 host, IPv6 prefix of `INVITE_PREFIX_V6`), never an internal, shared, tunnel or proxy address, for at most the current `MAX_DAYS`, and that address passes the entry policy. Enforced: `whitelister/app.py` `redeemer_network`.
   - I12 Budget check, reserve check and write are one atomic step; a link stops at its budget, at 1000 addresses when unlimited, and 500 rows before the list is full. Enforced: `whitelister/app.py` `redeem_step`, `whitelister/entries.py` `EntryStore.atomic`, `has_room_for_invite`.
   - I13 A link only adds: it never shortens or relabels an entry it did not make, and an address the operator removed stays refused for that link until the operator lists it again. Enforced: `whitelister/app.py` `invite_status`, `redeem_step`.
   - I14 The QR code is drawn only for a valid open link with a slot left and for text of at most 512 characters. Enforced: `whitelister/app.py` `invite_view`, `qr_code`.
@@ -123,7 +123,7 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - reached by: P1, P3
 - input: peer address, headers, `token` query
 - invariants:
-  - I15 `/ips.txt` answers only a direct peer in `LIST_ALLOWED_NETWORKS` without forwarding headers and, when set, with the right token compared in constant time. Enforced: `whitelister/app.py` `ips_txt`, `whitelister/security.py` `has_forwarding_headers`.
+  - I15 `/ips.txt` answers only a direct peer in `LIST_ALLOWED_NETWORKS` without forwarding headers (including `Via` and the configured client header) and, when set, with the right token compared in constant time. Enforced: `whitelister/app.py` `ips_txt`, `whitelister/security.py` `has_forwarding_headers`.
   - I16 Every line of the list is one printable network token. Enforced: `whitelister/entries.py` `render_list`, `is_list_token`.
 - sinks: the list body, the fetch mark
 
@@ -132,7 +132,7 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - reached by: P1, P2
 - input: TCP peer, `X-Forwarded-For` or the configured header, `Host`
 - invariants:
-  - I17 Forwarding headers count only from a peer in `TRUSTED_PROXIES`, walked from the right. Enforced: `whitelister/security.py` `resolve_client_ip`.
+  - I17 Forwarding headers count only from a peer in `TRUSTED_PROXIES`, walked from the right; a trusted peer that names no client yields no address. Enforced: `whitelister/security.py` `resolve_client_ip`.
   - I18 A `Host` header that is not a plain name or address is refused. Enforced: `whitelister/app.py` `SecurityHeadersMiddleware`, `HOST_RE`.
 - sinks: throttle keys, redeemed address, audit trail, links built from `Host`
 
@@ -151,7 +151,7 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 - reached by: P4
 - input: HTTP responses of the BunkerWeb API and of the address services
 - invariants:
-  - I22 An own address is taken only when at least two services on different hosts answer and all answers are the same public IPv4 address; answers are at most 64 bytes, uncompressed, without redirect, within ten seconds each. Enforced: `whitelister/selfaddr.py` `SelfAddress.lookup`, `_ask`, `parse_answer`, `whitelister/config.py` `load_settings`.
+  - I22 An own address is taken only when at least two services on different hosts name the same public IPv4 address and they are the majority of the answers; answers are at most 64 bytes, uncompressed, without redirect, within ten seconds each. Enforced: `whitelister/selfaddr.py` `SelfAddress.lookup`, `_ask`, `parse_answer`, `whitelister/config.py` `load_settings`.
   - I23 The automation changes only entries it made. Enforced: `whitelister/selfaddr.py` `SelfAddress._apply`.
   - I24 The BunkerWeb client follows no redirects and calls fixed paths. Enforced: `whitelister/bunkerweb.py` `BunkerWebClient`.
 - sinks: SQLite writes, the list, bearer token use
@@ -177,5 +177,5 @@ tenants. `tests/`, `docs/` and `scripts/` do not ship in the image.
 
 ## Global invariants
 - G1 The application runs as one process; store steps that check and then write are atomic. Enforced: `whitelister/__main__.py` `main`, `whitelister/entries.py` `EntryStore.atomic`.
-- G2 Request bodies are limited to 16 KiB (256 KiB for `/import`) and chunked uploads are refused. Enforced: `whitelister/app.py` `SecurityHeadersMiddleware`.
+- G2 Request bodies are limited to 16 KiB (256 KiB for `/import`), chunked uploads are refused, and a request with a body that names a form charset other than UTF-8 is refused. Enforced: `whitelister/app.py` `SecurityHeadersMiddleware`.
 - G3 Every SQL statement is parameterised. Enforced: `whitelister/entries.py` `EntryStore`.

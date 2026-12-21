@@ -19,18 +19,19 @@ from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import segno
-from fastapi import FastAPI, Form, Request, Response, UploadFile
+from fastapi import FastAPI, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import __version__
 from .bunkerweb import BunkerWebClient, Syncer
-from .config import Settings
+from .config import INVITE_REFUSED_NETWORKS, Settings
 from .entries import (
     Entry,
     EntryStore,
@@ -77,6 +78,7 @@ KNOWN_BROWSER_SECONDS = 365 * 24 * 3600
 QR_MAX_TEXT = 512  # an invitation link is under 200 characters; anything longer gets no code
 LIST_FETCHED_KEY = "list_fetched_at"
 HOST_RE = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?")
+CHARSET_RE = re.compile(r"charset\s*=\s*([^;,]*)", re.IGNORECASE)
 LIST_DENIED_LOG_SECONDS = 10  # refused list requests are logged at most this often (anyone can cause them)
 
 
@@ -92,6 +94,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             return PlainTextResponse("request too large", status_code=413)
         if request.method in ("POST", "PUT", "PATCH") and "chunked" in request.headers.get("transfer-encoding", "").lower():
             return PlainTextResponse("length required", status_code=411)
+        if request.method in ("POST", "PUT", "PATCH"):
+            # The form parser decodes with whatever codec the client names, and some are very slow. Every
+            # `charset=` in the header counts, also a second one or one inside a quoted value: the parser
+            # and this check must never disagree about which one applies.
+            named = CHARSET_RE.findall(",".join(request.headers.getlist("content-type")))
+            if any(value.strip("\"' \t").lower() not in ("utf-8", "utf8") for value in named):
+                return PlainTextResponse("unsupported charset", status_code=415)
         host = request.headers.get("host")
         if host is not None and not HOST_RE.fullmatch(host):
             # the Host value ends up in links (when PUBLIC_URL is unset): only a plain name or address may
@@ -141,7 +150,7 @@ def create_app(
     codec = SessionCodec(settings.session_secret, settings.session_hours * 3600)
     flash_codec = URLSafeTimedSerializer(settings.session_secret, salt="whitelister.flash")
     checker = PasswordChecker(settings.password, settings.password_hash)
-    throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_seconds)
+    throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_seconds, global_budget=settings.login_global_budget or None)
     # unknown tokens cost like wrong passwords per address, but there is no shared budget: a 192-bit token
     # cannot be guessed, and a shared lock would only let a handful of strangers lock every guest out
     invite_throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_seconds, global_budget=None)
@@ -159,9 +168,10 @@ def create_app(
     known_cookie = "__Host-wl_known" if settings.cookie_secure else "wl_known"
 
     # A new password ends the sessions that were opened with the old one.
-    if store.meta_get(CREDENTIAL_KEY) not in (None, credential):
+    if store.meta_get(CREDENTIAL_KEY) != credential:  # also when none is stored yet: nothing proves those sessions
         ended = store.sessions_clear()
-        log.warning("the password setting or the signing secret changed: %d open session(s) ended", ended)
+        if ended:
+            log.warning("the password or the signing secret is not the one the open sessions were made with: %d session(s) ended", ended)
     store.meta_set(CREDENTIAL_KEY, credential)
 
     def known_browser(request: Request) -> bool:
@@ -185,6 +195,11 @@ def create_app(
             log.warning("PUBLIC_URL is not set: invitation links and QR codes take their address from the request's Host header")
         if not settings.list_token:
             log.warning("LIST_TOKEN is not set: every host in LIST_ALLOWED_NETWORKS can read the list at /ips.txt")
+            if any(a.version == b.version and a.overlaps(b) for a in settings.trusted_proxies for b in settings.list_allowed_networks):
+                log.warning(
+                    "LIST_ALLOWED_NETWORKS includes a trusted proxy and no LIST_TOKEN is set: only the proxy's forwarding "
+                    "headers keep /ips.txt from being read through it. Set LIST_TOKEN."
+                )
         log.info("bunkerweb-whitelister %s listening, language=%s, api=%s", __version__, t.language, "on" if client.enabled else "off")
         for bad in policy_violations(store.list(), settings):
             log.warning(
@@ -227,9 +242,19 @@ def create_app(
 
     # ------------------------------------------------------------ helpers
 
+    silent_proxy = {"at": float("-inf")}
+
     def client_ip(request: Request) -> tuple[str | None, bool]:
         peer = request.client.host if request.client else None
         ip, via_proxy = resolve_client_ip(peer, _joined_headers(request), settings.trusted_proxies, settings.client_ip_header)
+        if ip is None and via_proxy and time.monotonic() - silent_proxy["at"] >= 60:
+            silent_proxy["at"] = time.monotonic()
+            log.warning(
+                "a request from the trusted proxy %s carried no usable client address in %s: it has no address, "
+                "so login and invitation links refuse it (check CLIENT_IP_HEADER and that nobody but the proxy is in TRUSTED_PROXIES)",
+                peer,
+                settings.client_ip_header,
+            )
         return (str(ip) if ip else None), via_proxy
 
     def current_session(request: Request) -> Session | None:
@@ -346,11 +371,15 @@ def create_app(
         return f"{scheme}://{request.headers.get('host', request.url.netloc)}"
 
     def redeemer_network(ip_text: str | None) -> str | None:
-        """The network an invite redemption stands for: the IPv4 address itself, the /64 for IPv6."""
+        """The network an invite redemption stands for: the IPv4 address itself, for IPv6 the configured
+        prefix (a /64 by default). ``None`` for an address a link must not list: an internal or shared one
+        (many clients can stand behind it) or the proxy's own."""
         ip = parse_ip(ip_text) if ip_text else None
         if ip is None:
             return None
-        net = ipaddress.ip_network(ip if ip.version == 4 else f"{ip}/64", strict=False)
+        if in_networks(ip, INVITE_REFUSED_NETWORKS) or in_networks(ip, settings.trusted_proxies):
+            return None
+        net = ipaddress.ip_network(ip if ip.version == 4 else f"{ip}/{settings.invite_prefix_v6}", strict=False)
         try:
             return network_text(parse_network(str(net), settings))
         except ValidationError:
@@ -521,10 +550,11 @@ def create_app(
         peer = parse_ip(request.client.host) if request.client else None
         headers = dict(request.headers)
         token_ok = settings.list_token is None or _const_eq(request.query_params.get("token", ""), settings.list_token)
-        if peer is None or has_forwarding_headers(headers) or not in_networks(peer, settings.list_allowed_networks) or not token_ok:
+        forwarded = has_forwarding_headers(headers, settings.client_ip_header)
+        if peer is None or forwarded or not in_networks(peer, settings.list_allowed_networks) or not token_ok:
             if peer is None or not in_networks(peer, settings.list_allowed_networks):
                 reason = "network"
-            elif has_forwarding_headers(headers):
+            elif forwarded:
                 reason = "forwarded"
             else:
                 reason = "token"
@@ -558,7 +588,12 @@ def create_app(
         if key is None:
             audit_event(request, "login.no_client_ip")
             return PlainTextResponse("forbidden", status_code=403)
-        wait = throttle.retry_after(key, skip_global=known_browser(request))
+        known = known_browser(request)
+        if known:
+            # A browser that proved the password before is counted apart from everybody else on its
+            # address: strangers sharing the address cannot lock it out, its own failures still do.
+            key = "known:" + key
+        wait = throttle.retry_after(key, skip_global=known)
         ctx = {"client_ip": ip, "session_hours": settings.session_hours, "next": safe_next(next_url)}
         if wait:
             audit_event(request, "login.locked", retry_after=wait)
@@ -570,7 +605,10 @@ def create_app(
             ok = await run_in_threadpool(checker.check, password)
         if not ok:
             throttle.record_failure(key)
-            lock = throttle.retry_after(key, skip_global=known_browser(request))  # what this very browser now waits
+            if known:
+                # ... and for the address itself, so dropping the marker does not buy a second set of tries
+                throttle.record_failure(key.removeprefix("known:"))
+            lock = throttle.retry_after(key, skip_global=known)  # what this very browser now waits
             audit_event(request, "login.failed", lock_seconds=lock)
             error = t("login.locked", seconds=lock) if lock else t("login.failed")
             return templates.TemplateResponse(request, "login.html", {**ctx, "error": error}, status_code=401)
@@ -830,14 +868,15 @@ def create_app(
         key = throttle_key(parse_ip(ip)) if ip else None
         if key is None:
             return None, PlainTextResponse("forbidden", status_code=403)
-        if invite_throttle.retry_after(key):
-            return None, PlainTextResponse("too many attempts, try again later", status_code=429)
         invite = store.invite_by_hash(_token_hash(token)) if 20 <= len(token) <= 64 else None
         if invite is None or not invite.is_open(datetime.now(UTC)):
+            # Only wrong tokens are throttled. A valid link passes even while its address is locked:
+            # otherwise anybody sharing that address could keep a guest out with a few bad requests.
+            if invite_throttle.retry_after(key):
+                return None, PlainTextResponse("too many attempts, try again later", status_code=429)
             invite_throttle.record_failure(key)
             audit_event(request, "invite.unknown_or_closed")
             return None, invite_view(request, None, datetime.now(UTC), "closed", status_code=404)
-        invite_throttle.record_success(key)
         return invite, None
 
     og_image = BASE_DIR / "static" / f"og-invite-{t.language}.png"
@@ -874,7 +913,8 @@ def create_app(
                     return state, 409
                 if state == "house":
                     return state, 200
-                expires = now + timedelta(days=invite.access_days)
+                # the period the link was made with, but never more than the limit that applies today
+                expires = now + timedelta(days=min(invite.access_days, settings.max_days))
                 # A link only ever adds: an entry the operator made (another label, a longer or permanent period)
                 # is left as it is, and a renewal that would gain less than an hour changes nothing at all.
                 changed = False
@@ -978,10 +1018,17 @@ def create_app(
         )
 
     @app.post("/import", include_in_schema=False)
-    async def import_entries(request: Request, file: UploadFile, csrf_token: str = Form(default="", alias="_csrf")) -> Response:
-        session = require_post(request, csrf_token)
+    async def import_entries(request: Request) -> Response:
+        # The session comes first: nobody without one gets a body of this size parsed.
+        if current_session(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        form = await request.form()
+        csrf_token, file = form.get("_csrf"), form.get("file")
+        session = require_post(request, csrf_token if isinstance(csrf_token, str) else "")
         if isinstance(session, Response):
             return session
+        if not isinstance(file, UploadFile):
+            return redirect_with_flash("/", "alert", t("import.invalid"))
         raw = await file.read(MAX_IMPORT_BODY + 1)
         if len(raw) > MAX_IMPORT_BODY:
             return redirect_with_flash("/", "alert", t("import.too_large"))

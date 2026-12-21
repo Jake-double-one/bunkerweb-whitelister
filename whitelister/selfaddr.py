@@ -2,7 +2,7 @@
 
 Off by default. When ``SELF_ADDRESS=auto``, the app asks a few independent "what is my address"
 services over HTTPS which public IPv4 address its own requests leave from. Only when at least two
-answer and every answer is the same address is that address taken: one wrong or compromised
+name the same address, and they are the majority of the answers, is that address taken: one wrong or compromised
 service cannot put a foreign address on the list. The address gets one managed entry that runs
 out after a day and is quietly lengthened by every successful check, so the entry goes away by
 itself when the checks stop working. When the address changes, the new one is listed and the old
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -115,14 +116,20 @@ class SelfAddress:
             return None
 
     async def lookup(self) -> str:
-        """The address every answering service agrees on. Raises AddressLookupError otherwise."""
+        """The address a clear majority of the answering services names. Raises AddressLookupError otherwise."""
         answers = await asyncio.gather(*(self._ask_in_time(url) for url in self.settings.self_address_urls))
         got = [a for a in answers if a is not None]
         if len(got) < MIN_ANSWERS:
             raise AddressLookupError("no_answer", f"{len(got)} of {len(answers)} services answered")
-        if len(set(got)) != 1:
+        address, votes = Counter(got).most_common(1)[0]
+        # At least two services name it and they are more than half of those that answered. One service
+        # alone can then neither put an address on the list nor keep the right one off it.
+        if votes < MIN_ANSWERS or votes * 2 <= len(got):
             raise AddressLookupError("disagree", "the services named different addresses")
-        return got[0]
+        if votes != len(got):
+            odd = [url for url, a in zip(self.settings.self_address_urls, answers, strict=True) if a not in (None, address)]
+            log.warning("own address: %s named another address than the other services", ", ".join(odd))
+        return address
 
     async def check(self, now: datetime | None = None) -> bool:
         """Look the address up and bring the managed entry in line. True when the list changed."""

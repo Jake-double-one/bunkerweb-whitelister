@@ -210,6 +210,45 @@ class EntryStore:
             self._conn.execute("ALTER TABLE invite_addresses ADD COLUMN removed_at TEXT")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._backfill_removed()
+        self._backfill_removed_again()
+
+    def _backfill_removed_again(self) -> None:
+        """Once per database, for what the first pass could not see: it looked only at the latest history
+        line of an address. A removal also counts when a later line follows it (the address ran out after
+        another link re-added it, say), as long as the operator did not list the address by hand since."""
+        if self._conn.execute("SELECT 1 FROM meta WHERE key = 'removed_backfill_2'").fetchone():
+            return
+        rows = self._conn.execute(
+            """
+            SELECT a.invite_id, a.network, a.first_at FROM invite_addresses a
+            WHERE a.removed_at IS NULL AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.network = a.network)
+            """
+        ).fetchall()
+        for row in rows:
+            removal = self._conn.execute(
+                "SELECT id, at FROM events WHERE network = ? AND action = 'delete' AND at >= ? ORDER BY id DESC LIMIT 1",
+                (row["network"], row["first_at"]),
+            ).fetchone()
+            if removal is None:
+                continue
+            relisted = self._conn.execute(
+                "SELECT 1 FROM events WHERE network = ? AND action IN ('add', 'import') AND id > ?", (row["network"], removal["id"])
+            ).fetchone()
+            # a link that listed the address after that removal did so in its own right (first redemption in
+            # the same second, or the old behaviour before removals were remembered): leave it renewable
+            again = self._conn.execute(
+                """
+                SELECT 1 FROM events WHERE network = ? AND action IN ('invite_redeem', 'invite_refresh') AND id > ?
+                AND label = (SELECT name FROM invites WHERE id = ?)
+                """,
+                (row["network"], removal["id"], row["invite_id"]),
+            ).fetchone()
+            if relisted is None and again is None:
+                self._conn.execute(
+                    "UPDATE invite_addresses SET removed_at = ? WHERE invite_id = ? AND network = ?",
+                    (removal["at"], row["invite_id"], row["network"]),
+                )
+        self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('removed_backfill_2', '1')")
 
     def _backfill_removed(self) -> None:
         """Once per database: removals made before the removal mark existed (before 0.4.3) left no mark, so

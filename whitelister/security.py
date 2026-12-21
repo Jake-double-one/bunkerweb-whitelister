@@ -279,7 +279,9 @@ def resolve_client_ip(
 
     raw = headers.get(header_name.lower())
     if not raw:
-        return peer_ip, False
+        # A trusted proxy that names no client: the proxy's own address must not stand in for the client
+        # (every such client would share one identity). No address; login and redemption refuse that.
+        return None, True
 
     if header_name.lower() == "x-forwarded-for":
         hops = [parse_ip(h) for h in raw.split(",")]
@@ -295,5 +297,10 @@ def resolve_client_ip(
     return (client, True) if client is not None else (None, True)
 
 
-def has_forwarding_headers(headers: dict[str, str]) -> bool:
-    return any(name in headers for name in ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto"))
+FORWARDING_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto", "via", "x-forwarded-port")
+
+
+def has_forwarding_headers(headers: dict[str, str], client_ip_header: str = "") -> bool:
+    """Whether a request carries proxy metadata; the configured client-address header counts as such."""
+    names = (*FORWARDING_HEADERS, client_ip_header.lower()) if client_ip_header else FORWARDING_HEADERS
+    return any(name in headers for name in names)
